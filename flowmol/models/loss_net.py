@@ -26,13 +26,25 @@ def molecule_rmse(
     x_gt: torch.Tensor,
     node_batch_idx: torch.Tensor,
     batch_num_nodes: torch.Tensor,
+    node_mask: Optional[torch.Tensor] = None,
 ) -> torch.Tensor:
-    """Per-molecule RMSE over atom coordinates. Returns (B,)."""
+    """Per-molecule RMSE over atom coordinates. Returns (B,).
+
+    ``node_mask`` (N,) True=keep. Fake/padding atoms should be False so they
+    do not inflate the denominator or the error.
+    """
     se = ((x_hat - x_gt) ** 2).sum(dim=-1)  # (N,)
     batch_size = batch_num_nodes.shape[0]
-    sum_se = torch.zeros(batch_size, device=x_hat.device, dtype=x_hat.dtype)
+    if node_mask is not None:
+        w = node_mask.to(dtype=se.dtype)
+        se = se * w
+        denom = torch.zeros(batch_size, device=x_hat.device, dtype=se.dtype)
+        denom = denom.scatter_add(0, node_batch_idx, w)
+    else:
+        denom = batch_num_nodes.to(device=x_hat.device, dtype=se.dtype)
+    sum_se = torch.zeros(batch_size, device=x_hat.device, dtype=se.dtype)
     sum_se = sum_se.scatter_add(0, node_batch_idx, se)
-    return torch.sqrt(sum_se / batch_num_nodes.clamp(min=1).to(sum_se.dtype))
+    return torch.sqrt(sum_se / denom.clamp(min=1))
 
 
 class MarginRMSELoss:
@@ -141,15 +153,17 @@ class MarginRMSELoss:
         batch_num_nodes: torch.Tensor,
         g: Optional[dgl.DGLGraph] = None,
         epoch_exact: float = 0.0,
+        delta_override: Optional[torch.Tensor] = None,
+        node_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
         from flowmol.models.ff_margin import mmff_energies_batch
 
-        rmse = molecule_rmse(x_hat, x_gt, node_batch_idx, batch_num_nodes)
+        rmse = molecule_rmse(x_hat, x_gt, node_batch_idx, batch_num_nodes, node_mask=node_mask)
         ff_excess = torch.zeros_like(rmse)
         ff_fail_rate = 0.0
         beta_eff = 0.0
 
-        want_ff = self.delta_mode in ("ff", "rmse_ff")
+        want_ff = self.delta_mode in ("ff", "rmse_ff") and delta_override is None
         past_warmup = epoch_exact >= self.ff_warmup_epochs
 
         if want_ff and past_warmup and not self._ff_disabled:
@@ -176,7 +190,10 @@ class MarginRMSELoss:
                 beta_eff = self.ff_beta
 
         # Assemble Δ
-        if self.delta_mode == "rmse" or (self.delta_mode == "ff" and beta_eff == 0.0):
+        if delta_override is not None:
+            # Composed geometry delta (rmse + bond + dihedral + ...) replaces the FF/RMSE delta.
+            delta = delta_override
+        elif self.delta_mode == "rmse" or (self.delta_mode == "ff" and beta_eff == 0.0):
             # pure RMSE, or FF-only during warmup / after disable -> RMSE fallback
             delta = self.margin_alpha * rmse
         elif self.delta_mode == "ff":
@@ -321,6 +338,13 @@ def build_padded_adjacency(
     return adj
 
 
+def _finalize_energy(raw: torch.Tensor, n_energy_heads: int) -> torch.Tensor:
+    """(B, H) head output -> (B,) when H==1, else (B, H)."""
+    if n_energy_heads == 1:
+        return raw.squeeze(-1)
+    return raw
+
+
 class LinearMolLossNet(nn.Module):
     """Per-atom MLP → mean pool → energy. Topology is ignored."""
 
@@ -332,10 +356,12 @@ class LinearMolLossNet(nn.Module):
         d_model: int = 128,
         n_layers: int = 3,
         dropout: float = 0.0,
+        n_energy_heads: int = 1,
         **kwargs,
     ):
         super().__init__()
         self.input_mode = input_mode
+        self.n_energy_heads = int(n_energy_heads)
         in_dim = 3
         if input_mode == "coords_plus_gt_ace":
             in_dim += n_atom_types + n_charges
@@ -353,7 +379,7 @@ class LinearMolLossNet(nn.Module):
         self.energy_head = nn.Sequential(
             nn.Linear(d_model, d_model),
             nn.SiLU(),
-            nn.Linear(d_model, 1),
+            nn.Linear(d_model, self.n_energy_heads),
         )
 
     def forward(
@@ -381,7 +407,7 @@ class LinearMolLossNet(nn.Module):
             0, node_batch_idx.unsqueeze(-1).expand_as(h), h
         )
         pooled = pooled / batch_num_nodes.clamp(min=1).unsqueeze(-1).to(pooled.dtype)
-        return self.energy_head(pooled).squeeze(-1)
+        return _finalize_energy(self.energy_head(pooled), self.n_energy_heads)
 
 
 class _BiasedMHSA(nn.Module):
@@ -456,10 +482,12 @@ class GraphMolLossNet(nn.Module):
         n_heads: int = 4,
         mlp_ratio: float = 2.0,
         dropout: float = 0.0,
+        n_energy_heads: int = 1,
         **kwargs,
     ):
         super().__init__()
         self.input_mode = input_mode
+        self.n_energy_heads = int(n_energy_heads)
         in_dim = 3
         if input_mode == "coords_plus_gt_ace":
             in_dim += n_atom_types + n_charges
@@ -474,7 +502,7 @@ class GraphMolLossNet(nn.Module):
         self.head = nn.Sequential(
             nn.Linear(d_model, d_model),
             nn.GELU(),
-            nn.Linear(d_model, 1),
+            nn.Linear(d_model, self.n_energy_heads),
         )
         self.noedge_bias = nn.Parameter(torch.tensor(-2.0))
 
@@ -526,7 +554,7 @@ class GraphMolLossNet(nn.Module):
             z = blk(z, attn_bias=attn_bias, key_padding_mask=key_padding)
 
         z = self.ln_f(z)
-        return self.head(z[:, 0]).squeeze(-1)
+        return _finalize_energy(self.head(z[:, 0]), self.n_energy_heads)
 
 
 class DenoiserMolLossNet(nn.Module):
@@ -549,6 +577,7 @@ class DenoiserMolLossNet(nn.Module):
         rbf_dim: int = 16,
         dropout: float = 0.0,
         message_norm: str = "sum",
+        n_energy_heads: int = 1,
         **kwargs,
     ):
         super().__init__()
@@ -557,6 +586,7 @@ class DenoiserMolLossNet(nn.Module):
         self.rbf_dmax = rbf_dmax
         self.rbf_dim = rbf_dim
         self.n_bond_types = n_bond_types
+        self.n_energy_heads = int(n_energy_heads)
 
         if input_mode == "coords_only":
             node_in = 1
@@ -599,7 +629,7 @@ class DenoiserMolLossNet(nn.Module):
         self.energy_head = nn.Sequential(
             nn.Linear(n_hidden_scalars, n_hidden_scalars),
             nn.SiLU(),
-            nn.Linear(n_hidden_scalars, 1),
+            nn.Linear(n_hidden_scalars, self.n_energy_heads),
         )
 
     def _precompute_distances(self, g: dgl.DGLGraph, positions: torch.Tensor):
@@ -665,7 +695,7 @@ class DenoiserMolLossNet(nn.Module):
             0, node_batch_idx.unsqueeze(-1).expand_as(scalars), scalars
         )
         pooled = pooled / batch_num_nodes.clamp(min=1).unsqueeze(-1).to(pooled.dtype)
-        return self.energy_head(pooled).squeeze(-1)
+        return _finalize_energy(self.energy_head(pooled), self.n_energy_heads)
 
 
 def build_loss_net(config: dict) -> nn.Module:
@@ -689,6 +719,7 @@ def build_loss_net(config: dict) -> nn.Module:
         rbf_dmax=config.get("rbf_dmax", 10.0),
         rbf_dim=config.get("rbf_dim", 16),
         message_norm=config.get("message_norm", "sum"),
+        n_energy_heads=config.get("n_energy_heads", 1),
     )
     if architecture == "linear":
         return LinearMolLossNet(**common)

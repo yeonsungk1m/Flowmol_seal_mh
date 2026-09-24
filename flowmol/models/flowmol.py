@@ -13,6 +13,27 @@ from flowmol.models.interpolant_scheduler import InterpolantScheduler
 from flowmol.models.vector_field import EndpointVectorField, VectorField, DirichletVectorField
 from flowmol.models.ctmc_vector_field import CTMCVectorField
 from flowmol.models.loss_net import build_loss_net, MarginRMSELoss
+from flowmol.models.margin_negatives import (
+    MarginNegativeConfig,
+    fake_atom_mask,
+    gold_anchor_loss,
+    regression_negatives_loss,
+    sample_margin_negatives,
+)
+from flowmol.models.delta_compose import build_delta_composer, compute_delta_terms
+from flowmol.models.geom_metrics import build_geometry_index
+from flowmol.models.multihead_energy import (
+    DEFAULT_HEAD_ORDER,
+    MultiheadMarginLoss,
+    multihead_gold_anchor_loss,
+    multihead_pose_energy,
+    multihead_raw_margins,
+)
+from flowmol.models.head_confidence import (
+    ConfidenceConfig,
+    HeadConfidence,
+    ranking_accuracy,
+)
 
 from flowmol.data_processing.utils import build_edge_idxs, get_upper_edge_mask, get_batch_idxs
 from flowmol.data_processing.priors import uniform_simplex_prior, biased_simplex_prior, batched_rigid_alignment, rigid_alignment
@@ -167,6 +188,18 @@ class FlowMol(pl.LightningModule):
             loss_net_cfg['n_bond_types'] = self.n_bond_types
             loss_net_cfg['fake_atoms'] = self.fake_atoms
             loss_net_cfg['explicit_aromaticity'] = self.explicit_aromaticity
+
+            # Multihead: one energy per geometry term (rmse/bond/dihedral).
+            self.seal_multihead = str(
+                self.seal_config.get('loss_head_mode', 'scalar')
+            ).lower() == 'multihead'
+            head_order = self.seal_config.get('multihead_head_order', DEFAULT_HEAD_ORDER)
+            if isinstance(head_order, str):
+                head_order = tuple(t.strip() for t in head_order.split(',') if t.strip())
+            self.seal_head_order = tuple(head_order)
+            if self.seal_multihead:
+                loss_net_cfg['n_energy_heads'] = len(self.seal_head_order)
+
             self.loss_net = build_loss_net(loss_net_cfg)
             self.margin_loss_fn = MarginRMSELoss(
                 margin_ratio=self.seal_config.get('margin_ratio', 1.0),
@@ -195,6 +228,61 @@ class FlowMol(pl.LightningModule):
             self.loss_eval_during_dynamic = bool(
                 self.seal_config.get('loss_eval_during_dynamic', True)
             )
+            self.margin_neg_cfg = MarginNegativeConfig.from_seal_dict(self.seal_config)
+            self._margin_neg_logged = False
+
+            # Geometry: composed scalar delta and/or multihead heads.
+            self.seal_clash_scale = float(self.seal_config.get('clash_scale', 0.8))
+            self.seal_dihedral_sin_threshold = float(
+                self.seal_config.get('dihedral_sin_threshold', 0.1)
+            )
+            self.delta_composer = build_delta_composer(self.seal_config)
+            self._geom_index_cache = {}
+
+            geom_terms_needed = set()
+            if self.delta_composer is not None:
+                geom_terms_needed.update(t for t in self.delta_composer.terms if t != 'rmse')
+            if self.seal_multihead:
+                geom_terms_needed.update(t for t in self.seal_head_order if t != 'rmse')
+            self.seal_needs_geom = len(geom_terms_needed) > 0
+            self.seal_needs_clash = 'clash' in geom_terms_needed
+
+            # Multihead loss + head weights + confidence.
+            self.multihead_loss_fn = None
+            self.head_conf = None
+            if self.seal_multihead:
+                h = len(self.seal_head_order)
+                self.multihead_margin_scales = [
+                    float(s) for s in self.seal_config.get(
+                        'multihead_margin_scales', [1.0] * h)
+                ]
+                self.multihead_loss_prior = [
+                    float(w) for w in self.seal_config.get(
+                        'multihead_head_loss_weights', [1.0] * h)
+                ]
+                self.multihead_pose_prior = [
+                    float(w) for w in self.seal_config.get(
+                        'multihead_pose_head_weights', [1.0] * h)
+                ]
+                self.multihead_loss_fn = MultiheadMarginLoss(
+                    head_order=self.seal_head_order,
+                    margin_scales=self.multihead_margin_scales,
+                    head_loss_weights=self.multihead_loss_prior,
+                    margin_ratio=float(self.seal_config.get('margin_ratio', 1.0)),
+                    base_mode=self.seal_config.get('margin_base_mode', 'hinge'),
+                    cali_beta=float(self.seal_config.get('margin_cali_beta', 1.0)),
+                    gt_energy_anchor_weight=float(
+                        self.seal_config.get('multihead_gt_anchor_weight', 0.0)),
+                    dihedral_sin_threshold=self.seal_dihedral_sin_threshold,
+                )
+                self._pose_head_weights = list(self.multihead_pose_prior)
+                conf_cfg = ConfidenceConfig.from_seal_dict(self.seal_config)
+                self.head_conf = HeadConfidence(conf_cfg, n_heads=h)
+            self.seal_neg_margin_ratio = float(
+                self.seal_config.get('margin_neg_margin_ratio',
+                                     self.seal_config.get('margin_ratio', 1.0))
+            )
+
             if self.seal_type == 'dynamic':
                 self.automatic_optimization = False
             elif self.seal_type == 'static':
@@ -401,6 +489,149 @@ class FlowMol(pl.LightningModule):
 
         return total_loss
 
+    def _seal_geom_index(self, g, node_batch_idx, batch_num_nodes, pad_mask):
+        """Build bond/angle/dihedral/clash index from GT topology for this batch."""
+        if not getattr(self, 'seal_needs_geom', False):
+            return None
+        real_mask = None if pad_mask is None else ~pad_mask
+        return build_geometry_index(
+            g,
+            node_batch_idx,
+            batch_num_nodes,
+            atom_type_map=self.atom_type_map,
+            clash_scale=self.seal_clash_scale,
+            real_mask=real_mask,
+            need_clash=self.seal_needs_clash,
+        )
+
+    def _seal_composed_delta(
+        self, positions, x_gt, node_batch_idx, batch_num_nodes, geom_index,
+        update_stats=True, node_mask=None,
+    ):
+        """Composed scalar margin delta, or None when no composer is configured."""
+        if self.delta_composer is None:
+            return None
+        terms = compute_delta_terms(
+            positions,
+            x_gt,
+            node_batch_idx,
+            batch_num_nodes,
+            geom_index,
+            terms=self.delta_composer.terms,
+            dihedral_sin_threshold=self.seal_dihedral_sin_threshold,
+            node_mask=node_mask,
+        )
+        return self.delta_composer(terms, update_stats=update_stats)
+
+    def _seal_negative_loss(
+        self,
+        g: dgl.DGLGraph,
+        x_ref: torch.Tensor,
+        x_gt: torch.Tensor,
+        energy_gt: torch.Tensor,
+        node_batch_idx: torch.Tensor,
+        geom_index=None,
+    ) -> Tuple[torch.Tensor, Dict[str, float]]:
+        """Extra loss-net term from gold-anchor negatives. Zero when modes are off."""
+        cfg = self.margin_neg_cfg
+        if self.seal_type != 'dynamic' or not cfg.active:
+            return x_ref.new_zeros(()), {}
+
+        if not self._margin_neg_logged:
+            rank = 0
+            if self.trainer is not None:
+                rank = int(getattr(self.trainer, 'global_rank', 0) or 0)
+            if rank == 0:
+                print(cfg.summary())
+            self._margin_neg_logged = True
+
+        batch_num_nodes = g.batch_num_nodes()
+        atom_types = g.ndata['a_1_true'] if self.fake_atoms else None
+        pad_mask = fake_atom_mask(atom_types, self.fake_atoms)
+
+        def energy_fn(positions: torch.Tensor) -> torch.Tensor:
+            e = self.loss_net(**self._loss_net_kwargs(g, positions, node_batch_idx))
+            # Langevin sampling needs a scalar energy; reduce heads by pose weights.
+            if e.dim() == 2:
+                return multihead_pose_energy(e, self._pose_head_weights)
+            return e
+
+        neg, _mode_ids = sample_margin_negatives(
+            cfg,
+            x_ref,
+            x_gt,
+            node_batch_idx,
+            batch_num_nodes,
+            fake_mask=pad_mask,
+            energy_fn=energy_fn,
+        )
+        if neg.shape[0] == 0:
+            return x_ref.new_zeros(()), {'neg_k': 0.0}
+
+        def head_energy(positions):
+            return self.loss_net(**self._loss_net_kwargs(g, positions, node_batch_idx))
+
+        real_mask = None if pad_mask is None else ~pad_mask
+        if self.seal_multihead:
+            energy_neg = torch.stack(
+                [head_energy(neg[i]) for i in range(neg.shape[0])], dim=1
+            )  # (B, K, H)
+            return multihead_gold_anchor_loss(
+                energy_neg,
+                energy_gt,
+                neg,
+                x_gt,
+                node_batch_idx,
+                batch_num_nodes,
+                geom_index,
+                head_order=self.seal_head_order,
+                margin_scales=self.multihead_margin_scales,
+                head_loss_weights=self.multihead_loss_fn.head_loss_weights,
+                margin_ratio=self.seal_neg_margin_ratio,
+                base_mode=self.multihead_loss_fn.base_mode,
+                cali_beta=self.multihead_loss_fn.cali_beta,
+                dihedral_sin_threshold=self.seal_dihedral_sin_threshold,
+                node_mask=real_mask,
+            )
+
+        energy_neg = torch.stack([head_energy(neg[i]) for i in range(neg.shape[0])], dim=1)
+        delta_neg = None
+        if self.delta_composer is not None:
+            cols = [
+                self._seal_composed_delta(
+                    neg[i], x_gt, node_batch_idx, batch_num_nodes, geom_index,
+                    update_stats=False, node_mask=real_mask,
+                )
+                for i in range(neg.shape[0])
+            ]
+            delta_neg = torch.stack(cols, dim=1)
+        if self.seal_train_mode == 'regression':
+            return regression_negatives_loss(
+                energy_neg,
+                energy_gt,
+                neg,
+                x_gt,
+                node_batch_idx,
+                batch_num_nodes,
+                margin_alpha=self.margin_loss_fn.margin_alpha,
+                node_mask=real_mask,
+                delta=delta_neg,
+            )
+        return gold_anchor_loss(
+            energy_neg,
+            energy_gt,
+            neg,
+            x_gt,
+            node_batch_idx,
+            batch_num_nodes,
+            margin_ratio=cfg.neg_margin_ratio,
+            margin_alpha=self.margin_loss_fn.margin_alpha,
+            base_mode=self.margin_loss_fn.base_mode,
+            cali_beta=self.margin_loss_fn.cali_beta,
+            node_mask=real_mask,
+            delta=delta_neg,
+        )
+
     def _seal_dynamic_training_step(
         self, g: dgl.DGLGraph, batch_idx: int, epoch_exact: float
     ):
@@ -417,18 +648,47 @@ class FlowMol(pl.LightningModule):
 
         self.loss_net.train()
         self.toggle_optimizer(opt_loss)
+
+        atom_types = g.ndata['a_1_true'] if self.fake_atoms else None
+        pad_mask = fake_atom_mask(atom_types, self.fake_atoms)
+        geom_index = self._seal_geom_index(g, node_batch_idx, batch_num_nodes, pad_mask)
+
         energy_hat = self.loss_net(**self._loss_net_kwargs(g, x_hat_det, node_batch_idx))
         energy_gt = self.loss_net(**self._loss_net_kwargs(g, x_gt, node_batch_idx))
-        loss_loss_net = self.margin_loss_fn(
-            x_hat_det,
-            x_gt,
-            energy_hat,
-            energy_gt,
-            node_batch_idx,
-            batch_num_nodes,
-            g=g,
-            epoch_exact=epoch_exact,
+
+        real_mask = None if pad_mask is None else ~pad_mask
+        if self.seal_multihead:
+            loss_loss_net = self.multihead_loss_fn(
+                x_hat_det, x_gt, energy_hat, energy_gt,
+                node_batch_idx, batch_num_nodes, geom_index,
+                node_mask=real_mask,
+            )
+            margin_stats = self.multihead_loss_fn.last_stats
+        else:
+            delta_override = self._seal_composed_delta(
+                x_hat_det, x_gt, node_batch_idx, batch_num_nodes, geom_index,
+                node_mask=real_mask,
+            )
+            loss_loss_net = self.margin_loss_fn(
+                x_hat_det,
+                x_gt,
+                energy_hat,
+                energy_gt,
+                node_batch_idx,
+                batch_num_nodes,
+                g=g,
+                epoch_exact=epoch_exact,
+                delta_override=delta_override,
+                node_mask=real_mask,
+            )
+            margin_stats = dict(self.margin_loss_fn.last_stats)
+            if self.delta_composer is not None:
+                margin_stats.update(self.delta_composer.last_stats)
+
+        loss_neg, neg_stats = self._seal_negative_loss(
+            g, x_hat_det, x_gt, energy_gt, node_batch_idx, geom_index
         )
+        loss_loss_net = loss_loss_net + loss_neg
         self.manual_backward(loss_loss_net)
         self._clip_and_step(opt_loss)
         self.untoggle_optimizer(opt_loss)
@@ -440,7 +700,11 @@ class FlowMol(pl.LightningModule):
         l_sup = self._supervised_total(losses, g.device)
         x_hat = vf_output['x']
         energy_hat_task = self.loss_net(**self._loss_net_kwargs(g, x_hat, node_batch_idx))
-        loss_energy = energy_hat_task.mean() * self._seal_energy_scale()
+        if self.seal_multihead:
+            reward = multihead_pose_energy(energy_hat_task, self._pose_head_weights).mean()
+        else:
+            reward = energy_hat_task.mean()
+        loss_energy = reward * self._seal_energy_scale()
         total_loss = l_sup + loss_energy
         self.manual_backward(total_loss)
         self._clip_and_step(opt_task)
@@ -456,11 +720,16 @@ class FlowMol(pl.LightningModule):
         train_log_dict['train_sup_loss'] = l_sup
         train_log_dict['train_energy_loss'] = loss_energy
         train_log_dict['train_loss_net'] = loss_loss_net
-        if self.seal_train_mode == 'regression':
+        train_log_dict['train_loss_neg'] = loss_neg
+        for key, value in neg_stats.items():
+            train_log_dict[f'train_{key}'] = value
+        if self.seal_multihead:
+            train_log_dict['train_seal_multihead'] = loss_loss_net
+        elif self.seal_train_mode == 'regression':
             train_log_dict['train_seal_regression'] = loss_loss_net
         else:
             train_log_dict['train_seal_margin'] = loss_loss_net
-        for k, v in self.margin_loss_fn.last_stats.items():
+        for k, v in margin_stats.items():
             train_log_dict[f'train_{k}'] = v
         train_log_dict['train_e_diff'] = (energy_hat_task - energy_gt).mean()
 
@@ -483,29 +752,136 @@ class FlowMol(pl.LightningModule):
         if self.seal_enabled and self.loss_net is not None:
             x_hat = vf_output['x']
             x_gt = g.ndata['x_1_true']
+            batch_num_nodes = g.batch_num_nodes()
+            atom_types = g.ndata['a_1_true'] if self.fake_atoms else None
+            pad_mask = fake_atom_mask(atom_types, self.fake_atoms)
+            real_mask = None if pad_mask is None else ~pad_mask
+            geom_index = self._seal_geom_index(g, node_batch_idx, batch_num_nodes, pad_mask)
             energy_hat = self.loss_net(**self._loss_net_kwargs(g, x_hat, node_batch_idx))
             energy_gt = self.loss_net(**self._loss_net_kwargs(g, x_gt, node_batch_idx))
-            if self.margin_loss_fn is not None:
+
+            if self.seal_multihead:
+                loss_loss_net = self.multihead_loss_fn(
+                    x_hat, x_gt, energy_hat, energy_gt,
+                    node_batch_idx, batch_num_nodes, geom_index,
+                    node_mask=real_mask,
+                )
+                loss_neg, neg_stats = self._seal_negative_loss(
+                    g, x_hat, x_gt, energy_gt, node_batch_idx, geom_index
+                )
+                loss_loss_net = loss_loss_net + loss_neg
+                val_log_dict['val_loss_net'] = loss_loss_net
+                val_log_dict['val_loss_neg'] = loss_neg
+                for k, v in self.multihead_loss_fn.last_stats.items():
+                    val_log_dict[f'val_{k}'] = v
+                for key, value in neg_stats.items():
+                    val_log_dict[f'val_{key}'] = value
+                val_log_dict['val_energy'] = energy_hat.mean()
+                val_log_dict['val_e_diff'] = (energy_hat - energy_gt).mean()
+            elif self.margin_loss_fn is not None:
+                delta_override = self._seal_composed_delta(
+                    x_hat, x_gt, node_batch_idx, batch_num_nodes, geom_index,
+                    update_stats=False, node_mask=real_mask,
+                )
                 loss_loss_net = self.margin_loss_fn(
                     x_hat,
                     x_gt,
                     energy_hat,
                     energy_gt,
                     node_batch_idx,
-                    g.batch_num_nodes(),
+                    batch_num_nodes,
                     g=g,
                     epoch_exact=float(self.last_epoch_exact),
+                    delta_override=delta_override,
+                    node_mask=real_mask,
                 )
+                loss_neg, neg_stats = self._seal_negative_loss(
+                    g, x_hat, x_gt, energy_gt, node_batch_idx, geom_index
+                )
+                loss_loss_net = loss_loss_net + loss_neg
                 val_log_dict['val_loss_net'] = loss_loss_net
+                val_log_dict['val_loss_neg'] = loss_neg
                 for k, v in self.margin_loss_fn.last_stats.items():
                     val_log_dict[f'val_{k}'] = v
-            val_log_dict['val_energy'] = energy_hat.mean()
-            val_log_dict['val_e_diff'] = (energy_hat - energy_gt).mean()
+                for key, value in neg_stats.items():
+                    val_log_dict[f'val_{key}'] = value
+                val_log_dict['val_energy'] = energy_hat.mean()
+                val_log_dict['val_e_diff'] = (energy_hat - energy_gt).mean()
 
         self.log_dict(val_log_dict, batch_size=g.batch_size, sync_dist=True)
         self.log('val_total_loss', total_loss, prog_bar=True, batch_size=g.batch_size, on_step=True, sync_dist=True)
 
+        if (
+            self.seal_enabled
+            and self.seal_multihead
+            and self.head_conf is not None
+            and batch_idx == 0
+        ):
+            self._maybe_probe_confidence(g, node_batch_idx)
+
         return total_loss
+
+    @torch.no_grad()
+    def _maybe_probe_confidence(self, g: dgl.DGLGraph, node_batch_idx: torch.Tensor):
+        """Update per-head confidence from candidate ranking on this val batch."""
+        epoch = int(self.current_epoch)
+        conf = self.head_conf
+        if not (conf.should_measure(epoch) or conf.is_active(epoch)):
+            return
+
+        x_gt = g.ndata['x_1_true']
+        batch_num_nodes = g.batch_num_nodes()
+        atom_types = g.ndata['a_1_true'] if self.fake_atoms else None
+        pad_mask = fake_atom_mask(atom_types, self.fake_atoms)
+        real_mask = None if pad_mask is None else ~pad_mask
+        geom_index = self._seal_geom_index(g, node_batch_idx, batch_num_nodes, pad_mask)
+
+        stats = {}
+        if conf.should_measure(epoch):
+            was_training = self.loss_net.training
+            self.loss_net.eval()
+            x_hat, _ = self._vf_predict_x(g, eval_mode=True)
+            x_hat = x_hat.detach()
+
+            # Candidate set: pred, gold, and configured negatives.
+            candidates = [x_hat, x_gt]
+            if self.margin_neg_cfg.active:
+                def energy_fn(positions):
+                    e = self.loss_net(**self._loss_net_kwargs(g, positions, node_batch_idx))
+                    return multihead_pose_energy(e, self._pose_head_weights) if e.dim() == 2 else e
+                neg, _ = sample_margin_negatives(
+                    self.margin_neg_cfg, x_hat, x_gt, node_batch_idx, batch_num_nodes,
+                    fake_mask=pad_mask, energy_fn=energy_fn,
+                )
+                candidates.extend(neg[i] for i in range(neg.shape[0]))
+
+            energies, violations = [], []
+            for pose in candidates:
+                energies.append(self.loss_net(**self._loss_net_kwargs(g, pose, node_batch_idx)))
+                violations.append(multihead_raw_margins(
+                    pose, x_gt, node_batch_idx, batch_num_nodes, geom_index,
+                    self.seal_head_order, self.seal_dihedral_sin_threshold,
+                    node_mask=real_mask,
+                ))
+            self.loss_net.train(was_training)
+
+            e = torch.stack(energies, dim=1)     # (B, C, H)
+            v = torch.stack(violations, dim=1)   # (B, C, H)
+            correct, valid = ranking_accuracy(e, v, tie_tol=conf.cfg.tie_tol)
+            stats = conf.update_from_counts(correct, valid, epoch)
+
+        # Apply confidence weights only after warmup. Probe may still run earlier
+        # so the EMA is warm when is_active becomes true.
+        if conf.is_active(epoch):
+            self._pose_head_weights = list(conf.pose_weights(self.multihead_pose_prior))
+            self.multihead_loss_fn.head_loss_weights = tuple(
+                conf.loss_weights(self.multihead_loss_prior)
+            )
+        log_dict = {f'conf_{k}': v for k, v in stats.items()}
+        for i, name in enumerate(self.seal_head_order):
+            log_dict[f'conf_pose_w_{name}'] = self._pose_head_weights[i]
+            log_dict[f'conf_loss_w_{name}'] = self.multihead_loss_fn.head_loss_weights[i]
+        self.log_dict(log_dict, batch_size=g.batch_size, sync_dist=True)
     
     def forward(self, g: dgl.DGLGraph):
         losses, _, _ = self._forward_pass(g)
@@ -665,6 +1041,13 @@ class FlowMol(pl.LightningModule):
         return g
     
 
+    def _seal_aux_loss_params(self):
+        """Trainable params outside loss_net that belong to the loss optimizer (mixers)."""
+        params = []
+        if getattr(self, 'delta_composer', None) is not None and self.delta_composer.has_parameters():
+            params += list(self.delta_composer.parameters())
+        return params
+
     def configure_optimizers(self):
         try:
             weight_decay = self.lr_scheduler_config['weight_decay']
@@ -678,7 +1061,7 @@ class FlowMol(pl.LightningModule):
                 weight_decay=weight_decay,
             )
             opt_loss = optim.Adam(
-                self.loss_net.parameters(),
+                list(self.loss_net.parameters()) + self._seal_aux_loss_params(),
                 lr=self.seal_lr_loss,
                 weight_decay=weight_decay,
             )
