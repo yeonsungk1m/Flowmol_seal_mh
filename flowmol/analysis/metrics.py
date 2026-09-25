@@ -347,6 +347,9 @@ def check_stability(molecule: SampledMolecule, valid_valency_table: dict, explic
         if not explicit_aromaticity:
             valency = int(valency)
         charge = int(charge)
+        # Train-observed valency table: unseen element/charge is unstable, not a crash.
+        if atom_type not in valid_valency_table:
+            continue
         charge_to_valid_valencies = valid_valency_table[atom_type]
 
         if charge not in charge_to_valid_valencies:
@@ -379,6 +382,9 @@ def check_stability_midi(molecule: SampledMolecule, valid_valency_table):
 
         valency = int(valency)
         charge = int(charge)
+        if atom_type not in valid_valency_table:
+            mol_stable = False
+            continue
         possible_bonds = valid_valency_table[atom_type]
         if type(possible_bonds) == int:
             is_stable = possible_bonds == valency
