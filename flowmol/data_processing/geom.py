@@ -1,3 +1,4 @@
+import numpy as np
 import torch
 from torch.nn.functional import one_hot
 from rdkit import Chem
@@ -120,12 +121,31 @@ class MoleculeFeaturizer():
         if self.pool is None:
             results = [process_func(molecule) for molecule in molecules]
         else:
-            # args = [(molecule, self.atom_map_dict) for molecule in molecules]
-            # results = self.pool.starmap(featurize_molecule, args)
-            results = self.pool.map(process_func, molecules)
+            # Tensors returned from Pool workers travel via torch shared memory, one mmap
+            # per tensor; keeping millions of them alive exceeds vm.max_map_count.
+            # Ship numpy arrays (pickled by value) instead.
+            results = self.pool.map(functools.partial(_featurize_molecule_numpy, process_func), molecules)
+            results = [_molecule_data_to_torch(result) for result in results]
 
         batch_data: BatchMoleculeData = batch_molecule_data(results, explicit_aromaticity=self.explicit_aromaticity)
         return batch_data
+
+
+def _featurize_molecule_numpy(process_func, molecule: Chem.rdchem.Mol) -> MoleculeData:
+    result = process_func(molecule)
+    for field in result.__dataclass_fields__:
+        value = getattr(result, field)
+        if isinstance(value, torch.Tensor):
+            setattr(result, field, value.numpy())
+    return result
+
+
+def _molecule_data_to_torch(result: MoleculeData) -> MoleculeData:
+    for field in result.__dataclass_fields__:
+        value = getattr(result, field)
+        if isinstance(value, np.ndarray):
+            setattr(result, field, torch.from_numpy(value))
+    return result
 
 
 

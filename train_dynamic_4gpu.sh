@@ -4,7 +4,7 @@
 # Usage:
 #   bash train_dynamic_4gpu.sh
 #   CUDA_VISIBLE_DEVICES=0,1,2,3 bash train_dynamic_4gpu.sh
-#   NAME=my_run ARCH=denoiser INPUT_MODE=coords_only bash train_dynamic_4gpu.sh
+#   NAME=my_run ARCH=denoiser INPUT_MODE=coords_plus_gt_ace bash train_dynamic_4gpu.sh
 #   NO_LOGGING=1 bash train_dynamic_4gpu.sh
 #   WANDB_ENTITY=your-entity bash train_dynamic_4gpu.sh
 
@@ -32,7 +32,7 @@ NO_LOGGING="${NO_LOGGING:-0}"
 
 # SEAL knobs (override via env)
 ARCH="${ARCH:-denoiser}"                 # linear | graph | denoiser
-INPUT_MODE="${INPUT_MODE:-coords_only}"  # coords_only | coords_plus_gt_ace
+INPUT_MODE="${INPUT_MODE:-coords_plus_gt_ace}"  # coords_plus_gt_ace | coords_only
 TOPOLOGY="${TOPOLOGY:-complete}"         # complete | bonds_only
 ENERGY_WEIGHT="${ENERGY_WEIGHT:-1e-3}"
 LR_LOSS="${LR_LOSS:-1e-4}"

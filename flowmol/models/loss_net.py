@@ -350,7 +350,7 @@ class LinearMolLossNet(nn.Module):
 
     def __init__(
         self,
-        input_mode: str = "coords_only",
+        input_mode: str = "coords_plus_gt_ace",
         n_atom_types: int = 10,
         n_charges: int = 6,
         d_model: int = 128,
@@ -474,7 +474,7 @@ class GraphMolLossNet(nn.Module):
 
     def __init__(
         self,
-        input_mode: str = "coords_only",
+        input_mode: str = "coords_plus_gt_ace",
         n_atom_types: int = 10,
         n_charges: int = 6,
         d_model: int = 128,
@@ -562,7 +562,7 @@ class DenoiserMolLossNet(nn.Module):
 
     def __init__(
         self,
-        input_mode: str = "coords_only",
+        input_mode: str = "coords_plus_gt_ace",
         n_atom_types: int = 10,
         n_charges: int = 6,
         n_bond_types: int = 4,
@@ -701,7 +701,7 @@ class DenoiserMolLossNet(nn.Module):
 def build_loss_net(config: dict) -> nn.Module:
     architecture = config.get("architecture", "denoiser")
     common = dict(
-        input_mode=config.get("input_mode", "coords_only"),
+        input_mode=config.get("input_mode", "coords_plus_gt_ace"),
         n_atom_types=config["n_atom_types"],
         n_charges=config.get("n_charges", 6),
         n_bond_types=config.get("n_bond_types", 4),

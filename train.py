@@ -15,6 +15,10 @@ import os
 
 # Match pose_estimation_experiment: avoid wandb 0.16.x METADATA crash
 os.environ.setdefault('WANDB__SAVE_REQUIREMENTS', 'false')
+# Lightning checkpoints store pathlib.PosixPath (and other non-tensor objects).
+# Torch 2.6+ defaults torch.load to weights_only=True, which refuses them.
+# These files are written by this script, so load them the old way.
+os.environ.setdefault('TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD', '1')
 
 # from models.ligand_edm import LigandEquivariantDiffusion
 from flowmol.models.flowmol import FlowMol

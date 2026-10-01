@@ -26,6 +26,32 @@ Pinned stack (from `environment.yml` / working `flowmol` env):
 
 Alternative stepwise install (same pins): `bash build_env.sh` inside an empty conda env named `flowmol`.
 
+### Blackwell / CUDA 12.8 env (`flowmol_bw`, used for the SEAL runs)
+
+The `flowmol` env above has no kernels for Blackwell GPUs (e.g. RTX PRO 6000, sm_120).
+The SEAL experiments were run in `flowmol_bw`, built with:
+
+```bash
+bash scripts/build_env_pro6000.sh                          # -> $(conda info --base)/envs/flowmol_bw
+# ENV_PREFIX=/path/to/env bash scripts/build_env_pro6000.sh
+```
+
+Requirements: Linux x86_64, conda, an NVIDIA driver for CUDA 12 (>= 570 on Blackwell GPUs).
+
+| Package | Version |
+|---------|---------|
+| Python | 3.11.16 |
+| PyTorch | 2.7.1 + CUDA 12.8 |
+| DGL | 2.4.0+cu124 |
+| torch_scatter | 2.1.2 (built from source) |
+| pytorch-lightning | 2.1.3 |
+| RDKit | 2025.3.2 |
+
+Every package version is pinned in [`scripts/flowmol_bw.lock.txt`](scripts/flowmol_bw.lock.txt); the script fails if the
+installed env differs from it. `torch_scatter` is compiled for sm_80/86/89/90/100/120 with a CUDA 12.8 compiler and gcc 13
+that the script installs into a temporary conda env (deleted afterwards). To reuse an existing CUDA 12.8 toolkit instead,
+pass `CUDA_TOOLKIT=/path/to/cuda`.
+
 ## 2. Data (GEOM-Drugs, kekulized)
 
 Raw data is **not** in git (see `.gitignore`). Download and process:
@@ -57,7 +83,7 @@ Important defaults used in SEAL runs:
 
 - **Trainer**: 4 GPUs, DDP (`ddp_find_unused_parameters_true`), `batch_size=12`, `max_epochs=20`
 - **Dataset**: `geom_full_kekulized`, CTMC parameterization
-- **SEAL** (`mol_fm.seal_config`): `architecture=denoiser`, `input_mode=coords_only`, `energy_weight=1e-3`, `lr_loss=1e-4`, margin RMSE, etc.
+- **SEAL** (`mol_fm.seal_config`): `architecture=denoiser`, `input_mode=coords_plus_gt_ace`, `energy_weight=1e-3`, `lr_loss=1e-4`, margin RMSE, etc.
 - **Seed**: `42` (scripts)
 
 W&B: leave `entity` empty in YAML (uses logged-in account). Override with env vars:
@@ -83,7 +109,7 @@ CUDA_VISIBLE_DEVICES=0,1,2,3 bash train_baseline_4gpu.sh
 
 ```bash
 CUDA_VISIBLE_DEVICES=0,1,2,3 bash train_dynamic_4gpu.sh
-# ARCH=denoiser INPUT_MODE=coords_only ENERGY_WEIGHT=1e-3 bash train_dynamic_4gpu.sh
+# ARCH=denoiser INPUT_MODE=coords_plus_gt_ace ENERGY_WEIGHT=1e-3 bash train_dynamic_4gpu.sh
 ```
 
 Checkpoints land under `runs/runs_fm3/<run_name>_<wandb_id>/` (gitignored).

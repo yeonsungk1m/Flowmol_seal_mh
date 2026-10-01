@@ -217,7 +217,7 @@ class FlowMol(pl.LightningModule):
                 explicit_aromaticity=self.explicit_aromaticity,
             )
             self.seal_train_mode = self.margin_loss_fn.train_mode
-            self.seal_input_mode = self.seal_config.get('input_mode', 'coords_only')
+            self.seal_input_mode = self.seal_config.get('input_mode', 'coords_plus_gt_ace')
             self.seal_topology = self.seal_config.get('topology', 'complete')
             self.seal_energy_weight = float(self.seal_config.get('energy_weight', 1e-3))
             self.seal_lr_loss = float(self.seal_config.get('lr_loss', 1e-4))
@@ -445,12 +445,22 @@ class FlowMol(pl.LightningModule):
         # update the learning rate
         self.lr_scheduler.step_lr(epoch_exact)
 
-        # sample and evaluate molecules if necessary
+        # sample and evaluate molecules if necessary.
+        # n_mols_to_sample is the total across ranks (e.g. 100 -> 25 on each of 4 GPUs).
+        # Every rank must enter this block together; a slow rank otherwise stalls the next allreduce.
         if epoch_exact - self.last_sample_marker >= self.sample_interval:
             self.last_sample_marker = epoch_exact
+            world_size = max(int(self.trainer.world_size), 1)
+            rank = int(self.trainer.global_rank)
+            base, rem = divmod(int(self.n_mols_to_sample), world_size)
+            n_local = base + (1 if rank < rem else 0)
+            if n_local == 0:
+                raise RuntimeError(
+                    f'n_mols_to_sample={self.n_mols_to_sample} is smaller than world_size={world_size}'
+                )
             self.eval()
             with torch.no_grad():
-                sampled_molecules = self.sample_random_sizes(n_molecules=self.n_mols_to_sample, device=g.device)
+                sampled_molecules = self.sample_random_sizes(n_molecules=n_local, device=g.device)
             self.train()
             sampled_mols_metrics = self.sample_analyzer.analyze(
                 sampled_molecules, 
@@ -458,7 +468,11 @@ class FlowMol(pl.LightningModule):
                 functional_validity=True,
                 posebusters=True,
             )
-            self.log_dict(sampled_mols_metrics)
+            sampled_mols_metrics = {
+                key: float(value) for key, value in sampled_mols_metrics.items()
+            }
+            # Counts match across ranks, so the cross-rank mean is the mean over all molecules.
+            self.log_dict(sampled_mols_metrics, sync_dist=world_size > 1)
 
         # compute losses
         if self.seal_enabled and self.seal_type == 'dynamic':
