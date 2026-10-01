@@ -61,7 +61,7 @@ if [[ -n "${BUILD_TOOLS}" ]]; then
   rm -rf "${BUILD_TOOLS}"
 fi
 
-# Versions follow environment.yml where they install on Python 3.11; exact pins come from the lock file.
+# Exact pins come from the lock file.
 "${PY}" -m pip install -c "${LOCK}" \
   "numpy<2" "pandas<2.3" "scipy<1.14" pyyaml einops matplotlib seaborn networkx tqdm \
   pytorch-lightning==2.1.3 torchmetrics==1.2.1 \
@@ -69,8 +69,7 @@ fi
   torch-ema==0.3 wandb==0.16.2 \
   "pydantic>=2" psutil requests packaging "setuptools<70"
 
-# pyproject.toml pins Python <3.11; the cu128 torch / DGL stack here is on 3.11.
-"${PY}" -m pip install -c "${LOCK}" --no-deps --ignore-requires-python -e "${REPO_ROOT}"
+"${PY}" -m pip install -c "${LOCK}" --no-deps -e "${REPO_ROOT}"
 
 "${PY}" - "${LOCK}" <<'EOF'
 import sys

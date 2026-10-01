@@ -32,13 +32,14 @@ FlowMol2 (referred to as FlowMol-CTMC originally) as presented the Machine Learn
 
 # Environment Setup
 
-You can build the environment using the following commands, assuming you have mamba installed. You could also use conda if you want.
+This fork uses the `flowmol_bw` env (PyTorch 2.7.1 + CUDA 12.8; Ampere through Blackwell GPUs). Build it with conda or mamba:
 
 ```console
-mamba env create -f environment.yml
-mamba activate flowmol
-pip install -e ./
+bash scripts/build_env_pro6000.sh
+conda activate flowmol_bw
 ```
+
+Requirements and options are described in [REPRODUCE.md](REPRODUCE.md#1-environment-flowmol_bw).
 
 # Using FlowMol3
 
@@ -55,7 +56,7 @@ The pretrained models that are available for use are described in the [trained m
 
 ## Notebook Example
 
-There is a [notebook example available here](examples/flowmol_demo.ipynb). The notebook contents won't render on github because it includes py3dmol visualizations. You can view the notebook contents on [google colab](https://colab.research.google.com/github/Dunni3/FlowMol/blob/main/examples/flowmol_demo.ipynb) but you won't be able to run the notebook there because the environment is not set up. You can run the notebook locally after setting up the environment as described above.
+There is a [notebook example available here](examples/flowmol_demo.ipynb). The notebook contents won't render on github because it includes py3dmol visualizations. You can view the notebook contents on [google colab](https://colab.research.google.com/github/Dunni3/FlowMol/blob/main/examples/flowmol_demo.ipynb) but you won't be able to run the notebook there because the environment is not set up. You can run the notebook locally after setting up the environment as described above and installing the visualization dependency with `pip install py3Dmol`.
 
 
 # How we define a model (config files)

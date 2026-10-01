@@ -3,40 +3,21 @@
 This fork adds SEAL (loss-net / margin) training on top of [FlowMol3](https://github.com/Dunni3/FlowMol).
 Follow these steps to match the experiment setup used here.
 
-## 1. Environment
+## 1. Environment (`flowmol_bw`)
 
-Requires **Linux + NVIDIA GPU** with CUDA 12.1-compatible drivers.
-
-```bash
-mamba env create -f environment.yml   # or: conda env create -f environment.yml
-mamba activate flowmol
-pip install -e ./
-```
-
-Pinned stack (from `environment.yml` / working `flowmol` env):
-
-| Package | Version |
-|---------|---------|
-| Python | 3.10 |
-| PyTorch | 2.2.0 + CUDA 12.1 |
-| DGL | 2.0.0+cu121 |
-| pytorch-lightning | 2.1.3 |
-| RDKit | 2025.3.x (pip in env file) |
-| wandb | 0.16.2 |
-
-Alternative stepwise install (same pins): `bash build_env.sh` inside an empty conda env named `flowmol`.
-
-### Blackwell / CUDA 12.8 env (`flowmol_bw`, used for the SEAL runs)
-
-The `flowmol` env above has no kernels for Blackwell GPUs (e.g. RTX PRO 6000, sm_120).
-The SEAL experiments were run in `flowmol_bw`, built with:
+All SEAL experiments run in the `flowmol_bw` env (PyTorch 2.7.1 + CUDA 12.8). It supports Ampere, Ada, Hopper and
+Blackwell GPUs (sm_80/86/89/90/100/120, e.g. A6000, RTX 4090, RTX PRO 6000).
 
 ```bash
 bash scripts/build_env_pro6000.sh                          # -> $(conda info --base)/envs/flowmol_bw
-# ENV_PREFIX=/path/to/env bash scripts/build_env_pro6000.sh
+conda activate flowmol_bw
+# ENV_PREFIX=/path/to/env bash scripts/build_env_pro6000.sh && conda activate /path/to/env
 ```
 
-Requirements: Linux x86_64, conda, an NVIDIA driver for CUDA 12 (>= 570 on Blackwell GPUs).
+Requirements: Linux x86_64, conda (or mamba), internet access (conda-forge, PyTorch / DGL wheel indexes, PyPI), and an
+NVIDIA driver for CUDA 12 (>= 570 on Blackwell GPUs). The build itself needs no GPU, but compiling `torch_scatter` takes a
+while and uses `MAX_JOBS=16` CPU cores by default, so run it inside a CPU job rather than on a login node.
+The repo is installed in editable mode (`pip install -e`), so the env is tied to the clone location.
 
 | Package | Version |
 |---------|---------|
@@ -48,9 +29,13 @@ Requirements: Linux x86_64, conda, an NVIDIA driver for CUDA 12 (>= 570 on Black
 | RDKit | 2025.3.2 |
 
 Every package version is pinned in [`scripts/flowmol_bw.lock.txt`](scripts/flowmol_bw.lock.txt); the script fails if the
-installed env differs from it. `torch_scatter` is compiled for sm_80/86/89/90/100/120 with a CUDA 12.8 compiler and gcc 13
+installed env differs from it, and ends with `all N packages match the lock file` / `flowmol import ok` on success.
+`torch_scatter` is compiled for sm_80/86/89/90/100/120 with a CUDA 12.8 compiler and gcc 13
 that the script installs into a temporary conda env (deleted afterwards). To reuse an existing CUDA 12.8 toolkit instead,
 pass `CUDA_TOOLKIT=/path/to/cuda`.
+
+The train/eval shell scripts activate `flowmol_bw` through `scripts/common_env.sh`; set `FLOWMOL_ENV` to use a
+different env name or prefix.
 
 ## 2. Data (GEOM-Drugs, kekulized)
 
