@@ -294,8 +294,10 @@ class FlowMol(pl.LightningModule):
         if self.seal_candidate_categories not in ('pred', 'gold'):
             raise ValueError('seal_config.lossnet.candidate_categories must be pred or gold')
         # Keep the task-net / data RNG stream identical across baseline, single and multi runs.
+        # The loss-net is built on CPU, so only the CPU generator is reseeded (and then restored);
+        # torch.manual_seed would also reseed CUDA, which fork_rng(devices=[]) does not restore.
         with torch.random.fork_rng(devices=[]):
-            torch.manual_seed(int(cfg.get('seed', 12345)))
+            torch.default_generator.manual_seed(int(cfg.get('seed', 12345)))
             self.loss_net = build_lossnet(lossnet_cfg, self.n_cat_dict, n_heads)
 
         self.seal_energy_weight = float(cfg.get('energy_weight', 1e-3))
