@@ -6,43 +6,39 @@
 /data/*
 runs/
 runs_paper/
-*slurm*/
 *sweep*/
-configs_*/
 slurm_output/
 sweep_runs/
 misc_scripts/
 misc_info/
 wandb/
 notebooks/
-configs/
 multi_traj_mols*
 runs_*/
 eval_data/
 functional_validity_pipeline/
 baseline_comparison*
-flowmol/trained_models/qm9*
-flowmol/trained_models/geom*
+tasknet/flowmol/trained_models/qm9*
+tasknet/flowmol/trained_models/geom*
 figures/
 local/
-fm3_evals/ablations/*runs/
-fm3_evals/baselines/baseline_mols/
-fm3_evals/baselines/baseline_results/
-fm3_evals/baselines/cmd_files/
-fm3_evals/ablations/sc_runs_full
+evaluation/fm3_evals/ablations/*runs/
+evaluation/fm3_evals/baselines/baseline_mols/
+evaluation/fm3_evals/baselines/baseline_results/
+evaluation/fm3_evals/baselines/cmd_files/
+evaluation/fm3_evals/ablations/sc_runs_full
 # SEAL analysis artifacts (keep *.py scripts only)
-fm3_evals/lossnet_align_*.npz
-fm3_evals/lossnet_align_*.json
-fm3_evals/lossnet_align_plots/
-fm3_evals/reward_rmsd_rank/
-fm3_evals/rl_reward_rmsd_rank/
+evaluation/fm3_evals/lossnet_align_*.npz
+evaluation/fm3_evals/lossnet_align_*.json
+evaluation/fm3_evals/lossnet_align_plots/
+evaluation/fm3_evals/reward_rmsd_rank/
+evaluation/fm3_evals/rl_reward_rmsd_rank/
 
-# ignore config files except for a few
-configs/*.yml
-configs/*.yaml
-!configs/flowmol3.yml
-!configs/configs_dataprocessing/*aromatic*
-!configs/configs_dataprocessing/*kekulized*
+# run artifacts: keep the outputs/ folder only; never commit stats/ or slurm logs
+outputs/*
+!outputs/.gitkeep
+stats/
+logs/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

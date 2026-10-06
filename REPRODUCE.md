@@ -9,9 +9,9 @@ All SEAL experiments run in the `flowmol_bw` env (PyTorch 2.7.1 + CUDA 12.8). It
 Blackwell GPUs (sm_80/86/89/90/100/120, e.g. A6000, RTX 4090, RTX PRO 6000).
 
 ```bash
-bash scripts/build_env_pro6000.sh                          # -> $(conda info --base)/envs/flowmol_bw
+bash setup/build_env_pro6000.sh                          # -> $(conda info --base)/envs/flowmol_bw
 conda activate flowmol_bw
-# ENV_PREFIX=/path/to/env bash scripts/build_env_pro6000.sh && conda activate /path/to/env
+# ENV_PREFIX=/path/to/env bash setup/build_env_pro6000.sh && conda activate /path/to/env
 ```
 
 Requirements: Linux x86_64, conda (or mamba), internet access (conda-forge, PyTorch / DGL wheel indexes, PyPI), and an
@@ -28,13 +28,13 @@ The repo is installed in editable mode (`pip install -e`), so the env is tied to
 | pytorch-lightning | 2.1.3 |
 | RDKit | 2025.3.2 |
 
-Every package version is pinned in [`scripts/flowmol_bw.lock.txt`](scripts/flowmol_bw.lock.txt); the script fails if the
+Every package version is pinned in [`setup/flowmol_bw.lock.txt`](setup/flowmol_bw.lock.txt); the script fails if the
 installed env differs from it, and ends with `all N packages match the lock file` / `flowmol import ok` on success.
 `torch_scatter` is compiled for sm_80/86/89/90/100/120 with a CUDA 12.8 compiler and gcc 13
 that the script installs into a temporary conda env (deleted afterwards). To reuse an existing CUDA 12.8 toolkit instead,
 pass `CUDA_TOOLKIT=/path/to/cuda`.
 
-The train/eval shell scripts activate `flowmol_bw` through `scripts/common_env.sh`; set `FLOWMOL_ENV` to use a
+The train/eval shell scripts activate `flowmol_bw` through `setup/common_env.sh`; set `FLOWMOL_ENV` to use a
 different env name or prefix.
 
 ## 2. Data (GEOM-Drugs, kekulized)
@@ -46,9 +46,9 @@ Raw data is **not** in git (see `.gitignore`). Download and process:
 wget -r -np -nH --cut-dirs=2 --reject "index.html*" -P data/ \
   https://bits.csb.pitt.edu/files/geom_raw/
 
-python process_geom.py data/geom_raw/train_data.pickle --config=configs/flowmol3.yml
-python process_geom.py data/geom_raw/test_data.pickle  --config=configs/flowmol3.yml
-python process_geom.py data/geom_raw/val_data.pickle   --config=configs/flowmol3.yml
+python utils/process_geom.py data/geom_raw/train_data.pickle --config=configs/flowmol3.yml
+python utils/process_geom.py data/geom_raw/test_data.pickle  --config=configs/flowmol3.yml
+python utils/process_geom.py data/geom_raw/val_data.pickle   --config=configs/flowmol3.yml
 ```
 
 Processed root expected by config: `data/geom_full_kekulized/`.
@@ -56,7 +56,7 @@ Processed root expected by config: `data/geom_full_kekulized/`.
 Optional (for energy JS divergence in eval):
 
 ```bash
-python build_energy_dist.py --config configs/flowmol3.yml \
+python evaluation/build_energy_dist.py --config configs/flowmol3.yml \
   --n_mols 50000 --output data/geom_full_kekulized/energy_dist.npz
 ```
 
@@ -86,15 +86,15 @@ Disable logging: `NO_LOGGING=1` or `WANDB_MODE=disabled`.
 4-GPU baseline (no SEAL loss-net):
 
 ```bash
-CUDA_VISIBLE_DEVICES=0,1,2,3 bash train_baseline_4gpu.sh
-# NAME=my_run SEED=42 NO_LOGGING=1 bash train_baseline_4gpu.sh
+CUDA_VISIBLE_DEVICES=0,1,2,3 bash slurm/train_baseline_4gpu.sh
+# NAME=my_run SEED=42 NO_LOGGING=1 bash slurm/train_baseline_4gpu.sh
 ```
 
 4-GPU SEAL-dynamic:
 
 ```bash
-CUDA_VISIBLE_DEVICES=0,1,2,3 bash train_dynamic_4gpu.sh
-# ARCH=denoiser INPUT_MODE=coords_plus_gt_ace ENERGY_WEIGHT=1e-3 bash train_dynamic_4gpu.sh
+CUDA_VISIBLE_DEVICES=0,1,2,3 bash slurm/train_dynamic_4gpu.sh
+# ARCH=denoiser INPUT_MODE=coords_plus_gt_ace ENERGY_WEIGHT=1e-3 bash slurm/train_dynamic_4gpu.sh
 ```
 
 Checkpoints land under `runs/runs_fm3/<run_name>_<wandb_id>/` (gitignored).
@@ -103,16 +103,16 @@ Checkpoints land under `runs/runs_fm3/<run_name>_<wandb_id>/` (gitignored).
 
 ```bash
 # GPU distribution metrics (5k mols, paper-style)
-MODEL_DIR=runs/runs_fm3/<your_run> bash eval_gpu.sh
+MODEL_DIR=runs/runs_fm3/<your_run> bash slurm/eval_gpu.sh
 
 # Quick CPU smoke eval
-MODEL_DIR=runs/runs_fm3/<your_run> N_MOLS=100 bash eval_cpu.sh
+MODEL_DIR=runs/runs_fm3/<your_run> N_MOLS=100 bash slurm/eval_cpu.sh
 ```
 
 Or directly:
 
 ```bash
-python test.py --model_dir=runs/runs_fm3/<your_run> --use_best \
+python evaluation/test.py --model_dir=runs/runs_fm3/<your_run> --use_best \
   --n_mols=5000 --n_timesteps=250 --metrics --output_file=samples.sdf
 ```
 
@@ -120,11 +120,11 @@ python test.py --model_dir=runs/runs_fm3/<your_run> --use_best \
 
 | Path | Role |
 |------|------|
-| `flowmol/models/loss_net.py` | Loss-net architectures |
-| `flowmol/models/ff_margin.py` | Margin / FF helpers |
-| `flowmol/models/flowmol.py` | SEAL training hooks |
-| `train.py` / `test.py` | CLI for SEAL flags & eval |
-| `scripts/common_env.sh` | Shared conda/wandb helpers |
+| `lossnet/loss_net.py` | Loss-net architectures |
+| `lossnet/ff_margin.py` | Margin / FF helpers |
+| `tasknet/flowmol/models/flowmol.py` | SEAL training hooks |
+| `train.py` / `evaluation/test.py` | CLI for SEAL flags & eval |
+| `setup/common_env.sh` | Shared conda/wandb helpers |
 
 ## Hardware note
 
