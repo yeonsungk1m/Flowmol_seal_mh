@@ -4,10 +4,22 @@ import yaml
 from flowmol.data_processing.data_module import MoleculeDataModule
 from copy import deepcopy
 
+def _merge_config(base: dict, override: dict) -> dict:
+    for key, value in override.items():
+        if isinstance(value, dict) and isinstance(base.get(key), dict):
+            _merge_config(base[key], value)
+        else:
+            base[key] = value
+    return base
+
 def read_config_file(config_file: Path) -> dict:
     # process config file into dictionary
     with open(config_file, 'r') as f:
         config = yaml.load(f, Loader=yaml.FullLoader)
+    # `base: <path relative to this file>` inherits that config; keys here override it (dicts merge)
+    if 'base' in config:
+        base_file = Path(config_file).parent / config.pop('base')
+        config = _merge_config(read_config_file(base_file), config)
     return config
 
 def model_from_config(config: dict, seed_ckpt: Path = None) -> FlowMol:

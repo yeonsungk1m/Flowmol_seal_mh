@@ -1,0 +1,27 @@
+# QM9 SEAL-dynamic, single energy head. Override per run with --seal_* flags
+# (tasknet/flowmol/model_utils/sweep_config.py), e.g. --seal_backbone gvpgnn.
+base: baseline.yml
+mol_fm:
+  seal_config:
+    type: dynamic              # baseline | static | dynamic
+    head_mode: single          # single | multi
+    seed: 12345                # loss-net init; the task-net RNG stream is untouched
+    energy_weight: 0.001
+    lr_loss: 0.001
+    anneal: false
+    lossnet:
+      backbone: graphormer     # linear | gvpgnn | graphormer
+      condition_on_input: true # early fusion of noisy state and time
+      candidate_categories: pred   # pred: softmax categories, gold: GT one-hots
+      width: 256
+      dropout: 0.5
+      backbone_kwargs: {layers: 2, heads: 4}
+    margin:
+      delta_mode: rmse         # rmse | ff | rmse_ff (single head)
+      alpha: 1.0
+      ratio: 1.0
+      train_mode: margin       # margin | regression
+      base_mode: hinge         # hinge | cali
+      combine: "off"           # off | linear | norm | gate | attn (geometry delta mix)
+    negative:
+      modes: none              # e.g. interpolation:4,noise:2,topk:4,langevin:4

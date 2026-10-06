@@ -244,7 +244,9 @@ class DeltaComposer(nn.Module):
 def build_delta_composer(cfg: Optional[dict]) -> Optional[DeltaComposer]:
     """Build from the ``seal_config.margin`` group. None when the RMSE / FF delta is used."""
     cfg = dict(cfg or {})
-    combine = str(cfg.get("combine", "off")).lower()
+    combine = cfg.get("combine", "off")
+    # YAML reads a bare `off` as False
+    combine = "off" if combine in (None, False) else str(combine).lower()
     if combine in ("off", "none", ""):
         return None
     terms = cfg.get("terms", DEFAULT_DELTA_TERMS)

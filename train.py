@@ -37,6 +37,7 @@ def parse_args():
     p.add_argument('--debug', action='store_true')
 
     p.add_argument('--seed', type=int, default=None)
+    p.add_argument('--output_dir', type=Path, default=None, help='override training.output_dir; the run directory is created inside it')
 
     # create command line arguments for model hyperparameters
     register_hyperparameter_args(p)
@@ -81,6 +82,8 @@ if __name__ == "__main__":
 
     # merge the config file with the command line arguments
     config = merge_config_and_args(config, args)
+    if args.output_dir is not None:
+        config['training']['output_dir'] = str(args.output_dir)
     
     # get wandb logger config
     wandb_config = config['wandb']

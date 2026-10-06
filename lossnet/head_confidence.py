@@ -120,7 +120,9 @@ class ConfidenceConfig:
     def from_config(cls, cfg: Optional[dict]) -> "ConfidenceConfig":
         """Build from the ``seal_config.confidence`` group."""
         cfg = dict(cfg or {})
-        mode = str(cfg.get("mode", "off")).lower()
+        mode = cfg.get("mode", "off")
+        # YAML reads a bare `off` as False
+        mode = "off" if mode in (None, False) else str(mode).lower()
         return cls(
             mode=mode,
             enabled=mode not in ("off", "none", ""),
