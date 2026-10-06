@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import torch
+import torch.distributed as dist
 
 CHANCE_LEVEL = 0.5
 DEFAULT_V_TIE_TOL = 1e-6
@@ -92,6 +93,15 @@ def ranking_accuracy(
     return correct, valid
 
 
+def all_reduce_counts(correct: torch.Tensor, valid: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+    """Sum ranking counts over DDP ranks so every rank derives the same head weights."""
+    if dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1:
+        packed = torch.stack([correct, valid]).float()
+        dist.all_reduce(packed)
+        return packed[0], packed[1]
+    return correct, valid
+
+
 @dataclass
 class ConfidenceConfig:
     mode: str = "off"                 # off | pose | loss | both
@@ -107,19 +117,21 @@ class ConfidenceConfig:
     tie_tol: float = DEFAULT_V_TIE_TOL
 
     @classmethod
-    def from_seal_dict(cls, cfg: dict) -> "ConfidenceConfig":
-        mode = str(cfg.get("conf_mode", "off")).lower()
+    def from_config(cls, cfg: Optional[dict]) -> "ConfidenceConfig":
+        """Build from the ``seal_config.confidence`` group."""
+        cfg = dict(cfg or {})
+        mode = str(cfg.get("mode", "off")).lower()
         return cls(
             mode=mode,
             enabled=mode not in ("off", "none", ""),
-            probe_interval=int(cfg.get("conf_probe_interval", 3)),
-            warmup_epochs=int(cfg.get("conf_warmup_epochs", 0)),
-            ema_momentum=float(cfg.get("conf_ema_momentum", 0.7)),
-            gamma=float(cfg.get("conf_gamma", 1.0)),
-            eps=float(cfg.get("conf_eps", 0.05)),
-            clip_min=float(cfg.get("conf_clip_min", 0.2)),
-            clip_max=float(cfg.get("conf_clip_max", 2.0)),
-            min_valid_pairs=int(cfg.get("conf_min_valid_pairs", 32)),
+            probe_interval=int(cfg.get("probe_interval", 3)),
+            warmup_epochs=int(cfg.get("warmup_epochs", 0)),
+            ema_momentum=float(cfg.get("ema_momentum", 0.7)),
+            gamma=float(cfg.get("gamma", 1.0)),
+            eps=float(cfg.get("eps", 0.05)),
+            clip_min=float(cfg.get("clip_min", 0.2)),
+            clip_max=float(cfg.get("clip_max", 2.0)),
+            min_valid_pairs=int(cfg.get("min_valid_pairs", 32)),
         )
 
     @property

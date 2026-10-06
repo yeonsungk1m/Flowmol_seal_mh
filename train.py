@@ -167,7 +167,13 @@ if __name__ == "__main__":
         trainer_config['limit_train_batches'] = 100
 
     trainer_config['use_distributed_sampler'] = True
-        
+
+    # SEAL validation takes gradients w.r.t. coordinates (Langevin negatives, confidence probe),
+    # which inference_mode forbids even under torch.enable_grad().
+    seal_type = (config['mol_fm'].get('seal_config') or {}).get('type', 'baseline')
+    if seal_type != 'baseline':
+        trainer_config.setdefault('inference_mode', False)
+
     # set refresh rate for progress bar via TQDMProgressBar callback
     if args.debug:
         refresh_rate = 1

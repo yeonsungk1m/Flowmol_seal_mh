@@ -4,7 +4,7 @@
 # Usage:
 #   bash train_dynamic_4gpu.sh
 #   CUDA_VISIBLE_DEVICES=0,1,2,3 bash train_dynamic_4gpu.sh
-#   NAME=my_run ARCH=denoiser INPUT_MODE=coords_plus_gt_ace bash train_dynamic_4gpu.sh
+#   NAME=my_run BACKBONE=gvpgnn HEAD_MODE=multi bash slurm/train_dynamic_4gpu.sh
 #   NO_LOGGING=1 bash train_dynamic_4gpu.sh
 #   WANDB_ENTITY=your-entity bash train_dynamic_4gpu.sh
 
@@ -31,9 +31,10 @@ MAX_EDGES="${MAX_EDGES:-}"
 NO_LOGGING="${NO_LOGGING:-0}"
 
 # SEAL knobs (override via env)
-ARCH="${ARCH:-denoiser}"                 # linear | graph | denoiser
-INPUT_MODE="${INPUT_MODE:-coords_plus_gt_ace}"  # coords_plus_gt_ace | coords_only
-TOPOLOGY="${TOPOLOGY:-complete}"         # complete | bonds_only
+BACKBONE="${BACKBONE:-graphormer}"       # linear | gvpgnn | graphormer
+HEAD_MODE="${HEAD_MODE:-single}"         # single | multi
+CONDITION_ON_INPUT="${CONDITION_ON_INPUT:-true}"
+CANDIDATE_CATEGORIES="${CANDIDATE_CATEGORIES:-pred}"  # pred | gold
 ENERGY_WEIGHT="${ENERGY_WEIGHT:-1e-3}"
 LR_LOSS="${LR_LOSS:-1e-4}"
 MARGIN_RATIO="${MARGIN_RATIO:-1.0}"
@@ -53,9 +54,10 @@ if [[ -n "${RESUME}" ]]; then
 else
   echo " config        : ${CONFIG}"
   echo " name          : ${NAME}"
-  echo " architecture  : ${ARCH}"
-  echo " input_mode    : ${INPUT_MODE}"
-  echo " topology      : ${TOPOLOGY}"
+  echo " backbone      : ${BACKBONE}"
+  echo " head_mode     : ${HEAD_MODE}"
+  echo " condition     : ${CONDITION_ON_INPUT}"
+  echo " candidates    : ${CANDIDATE_CATEGORIES}"
   echo " energy_weight : ${ENERGY_WEIGHT}"
   echo " lr_loss       : ${LR_LOSS}"
   echo " margin_delta  : ${MARGIN_DELTA_MODE}"
@@ -99,9 +101,10 @@ else
     --name "${NAME}" \
     --seed "${SEED}" \
     --seal_type dynamic \
-    --seal_architecture "${ARCH}" \
-    --seal_input_mode "${INPUT_MODE}" \
-    --seal_topology "${TOPOLOGY}" \
+    --seal_backbone "${BACKBONE}" \
+    --seal_head_mode "${HEAD_MODE}" \
+    --seal_condition_on_input "${CONDITION_ON_INPUT}" \
+    --seal_candidate_categories "${CANDIDATE_CATEGORIES}" \
     --seal_energy_weight "${ENERGY_WEIGHT}" \
     --seal_lr_loss "${LR_LOSS}" \
     --seal_margin_ratio "${MARGIN_RATIO}" \
