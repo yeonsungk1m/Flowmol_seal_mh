@@ -9,6 +9,25 @@ For a full reproduce checklist (env, data, train, eval), see **[REPRODUCE.md](RE
 
 Upstream FlowMol3: https://github.com/Dunni3/FlowMol
 
+## Repository layout
+
+| Path | Contents |
+|------|----------|
+| `tasknet/` | Generative backbones; `tasknet/flowmol/` is the `flowmol` package |
+| `lossnet/` | SEAL loss-net: shared features, backbones (`linear`, `gvpgnn`, `graphormer`), losses, `margin/`, `negative/` |
+| `configs/` | FlowMol3 configs; QM9 baseline / SEAL configs in `configs/qm9/` |
+| `slurm/` | Local 4-GPU launchers and QM9 sbatch scripts (`slurm/qm9/`) |
+| `evaluation/` | Sampling and metrics (`test.py`), FlowMol3 paper evaluation, `fm3_evals/` |
+| `setup/` | Environment build script, lock file, shared env helpers |
+| `utils/` | Dataset processing scripts |
+| `etc/` | Docs, examples, images, `legacy/` (test-time GBI, old loss-net API) |
+| `outputs/` | Run outputs (contents are git-ignored) |
+| `train.py` | Training entry point |
+
+`flowmol` lives under `tasknet/` and `lossnet` at the repo root: `pip install -e .`
+(see `setup/build_env_pro6000.sh`) or put the repo root and `tasknet/` on `PYTHONPATH`
+(`setup/common_env.sh` and `slurm/qm9/common.sh` do this).
+
 ## Citing FlowMol3 (and what's going on the the FlowMol versions?)
 
 Unintentionally, FlowMol has gone through a few iterations of improvement. We have released three versions along with three preprints. FlowMol3 is the current and final version, it was released publicly on August 18th, 2025 and will (hopefully) soon find its home in a journal publication.

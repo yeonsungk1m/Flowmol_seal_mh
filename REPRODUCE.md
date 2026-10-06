@@ -68,7 +68,10 @@ Important defaults used in SEAL runs:
 
 - **Trainer**: 4 GPUs, DDP (`ddp_find_unused_parameters_true`), `batch_size=12`, `max_epochs=20`
 - **Dataset**: `geom_full_kekulized`, CTMC parameterization
-- **SEAL** (`mol_fm.seal_config`): `architecture=denoiser`, `input_mode=coords_plus_gt_ace`, `energy_weight=1e-3`, `lr_loss=1e-4`, margin RMSE, etc.
+- **SEAL** (`mol_fm.seal_config`): `type` (baseline / static / dynamic), `head_mode` (single / multi) and the
+  `lossnet` / `margin` / `negative` / `confidence` groups. [`configs/qm9/seal.yml`](configs/qm9/seal.yml) and
+  [`configs/qm9/seal-mh.yml`](configs/qm9/seal-mh.yml) list every key; `--seal_*` flags override single entries.
+  `val_total_loss` (the checkpoint monitor) is the flow loss plus the weighted loss-net energy.
 - **Seed**: `42` (scripts)
 
 W&B: leave `entity` empty in YAML (uses logged-in account). Override with env vars:
@@ -94,10 +97,21 @@ CUDA_VISIBLE_DEVICES=0,1,2,3 bash slurm/train_baseline_4gpu.sh
 
 ```bash
 CUDA_VISIBLE_DEVICES=0,1,2,3 bash slurm/train_dynamic_4gpu.sh
-# ARCH=denoiser INPUT_MODE=coords_plus_gt_ace ENERGY_WEIGHT=1e-3 bash slurm/train_dynamic_4gpu.sh
+# BACKBONE=gvpgnn HEAD_MODE=multi ENERGY_WEIGHT=1e-3 bash slurm/train_dynamic_4gpu.sh
 ```
 
 Checkpoints land under `runs/runs_fm3/<run_name>_<wandb_id>/` (gitignored).
+
+QM9 (Slurm): build `data/flowmol_qm9` once with `python utils/prepare_qm9_smol.py`, create `logs/`,
+then submit from the repo root. Each job trains, then scores the val-best checkpoint with
+`evaluation/evaluate_paper.py` (needs `stats/`, not in git); outputs go to `outputs/<job_id>/`.
+
+```bash
+sbatch slurm/qm9/baseline.sh
+sbatch slurm/qm9/seal.sh --seal_backbone gvpgnn          # extra args go to train.py
+sbatch --gres=gpu:4 --ntasks-per-node=4 slurm/qm9/seal_mh.sh   # 4-GPU DDP
+sbatch slurm/qm9/evaluate.sh <train_job_id> ...           # re-evaluate finished jobs
+```
 
 ## 5. Evaluation
 
@@ -120,8 +134,11 @@ python evaluation/test.py --model_dir=runs/runs_fm3/<your_run> --use_best \
 
 | Path | Role |
 |------|------|
-| `lossnet/loss_net.py` | Loss-net architectures |
-| `lossnet/ff_margin.py` | Margin / FF helpers |
+| `lossnet/lossnet.py` | Loss-net = shared features → backbone → one MLP per head |
+| `lossnet/{linear,gvpgnn,graphormer}.py` | Loss-net backbones |
+| `lossnet/features.py` | Early-fusion inputs (noisy state, t, candidate) |
+| `lossnet/loss.py`, `lossnet/head_confidence.py` | Loss-net objectives, multi-head confidence weights |
+| `lossnet/margin/`, `lossnet/negative/` | Margin Δ definitions, negative samplers |
 | `tasknet/flowmol/models/flowmol.py` | SEAL training hooks |
 | `train.py` / `evaluation/test.py` | CLI for SEAL flags & eval |
 | `setup/common_env.sh` | Shared conda/wandb helpers |
