@@ -23,8 +23,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-from lossnet.geom_metrics import GeometryIndex, geometry_terms
-from lossnet.loss_net import molecule_rmse
+from lossnet.margin.geom_metrics import GeometryIndex, geometry_terms
+from lossnet.margin.rmse import molecule_rmse
 
 VALID_COMBINE_MODES = ("linear", "norm", "gate", "attn")
 VALID_DELTA_TERMS = ("rmse", "bond", "angle", "dihedral", "clash")

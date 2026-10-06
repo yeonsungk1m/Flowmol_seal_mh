@@ -21,8 +21,8 @@ from typing import Dict, Optional, Sequence, Tuple
 
 import torch
 
-from lossnet.delta_compose import compute_delta_terms
-from lossnet.geom_metrics import GeometryIndex
+from lossnet.margin.delta_compose import compute_delta_terms
+from lossnet.margin.geom_metrics import GeometryIndex
 
 DEFAULT_HEAD_ORDER = ("rmse", "bond", "dihedral")
 

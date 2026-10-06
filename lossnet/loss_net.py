@@ -156,7 +156,7 @@ class MarginRMSELoss:
         delta_override: Optional[torch.Tensor] = None,
         node_mask: Optional[torch.Tensor] = None,
     ) -> torch.Tensor:
-        from lossnet.ff_margin import mmff_energies_batch
+        from lossnet.margin.ff_margin import mmff_energies_batch
 
         rmse = molecule_rmse(x_hat, x_gt, node_batch_idx, batch_num_nodes, node_mask=node_mask)
         ff_excess = torch.zeros_like(rmse)

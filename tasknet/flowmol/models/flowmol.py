@@ -20,8 +20,8 @@ from lossnet.margin_negatives import (
     regression_negatives_loss,
     sample_margin_negatives,
 )
-from lossnet.delta_compose import build_delta_composer, compute_delta_terms
-from lossnet.geom_metrics import build_geometry_index
+from lossnet.margin.delta_compose import build_delta_composer, compute_delta_terms
+from lossnet.margin.geom_metrics import build_geometry_index
 from lossnet.multihead_energy import (
     DEFAULT_HEAD_ORDER,
     MultiheadMarginLoss,
