@@ -21,10 +21,13 @@ dataset:
   processed_data_dir: data/flowmol_qm9   # built by utils/prepare_qm9_smol.py
   dataset_name: qm9
   atom_map: [C, H, N, O, F]
-checkpointing:
+checkpointing:                 # checkpoints/last.ckpt and checkpoints/best.ckpt only
   save_last: true
-  save_top_k: 3
+  save_top_k: 1
+  filename: best
+  enable_version_counter: false  # overwrite best.ckpt instead of writing best-v1.ckpt
   monitor: val_total_loss      # flow loss + weighted loss-net energy when SEAL is on
+  mode: min
 mol_fm:
   seal_config:
     type: baseline             # baseline | static | dynamic

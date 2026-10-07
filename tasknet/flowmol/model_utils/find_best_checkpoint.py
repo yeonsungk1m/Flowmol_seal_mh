@@ -18,7 +18,8 @@ def collect_checkpoint_scores(ckpt_dir: Path) -> Dict[Path, float]:
     ckpt_dir = Path(ckpt_dir)
     scores: Dict[Path, float] = {}
 
-    candidates = list(ckpt_dir.glob("epoch=*.ckpt")) + list(ckpt_dir.glob("last*.ckpt"))
+    candidates = (list(ckpt_dir.glob("epoch=*.ckpt")) + list(ckpt_dir.glob("best*.ckpt"))
+                  + list(ckpt_dir.glob("last*.ckpt")))
     for ckpt in candidates:
         try:
             state = torch.load(ckpt, map_location="cpu", weights_only=False)

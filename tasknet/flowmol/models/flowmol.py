@@ -784,6 +784,14 @@ class FlowMol(pl.LightningModule):
     def on_validation_epoch_start(self):
         self._val_sums, self._val_counts = {}, {}
 
+    def _checkpoint_monitor(self):
+        """(metric, mode, best so far) of the checkpoint callback; best is restored on resume."""
+        cb = self.trainer.checkpoint_callback
+        if cb is None or not cb.monitor:
+            return 'val_total_loss', 'min', None
+        best = cb.best_model_score
+        return cb.monitor, cb.mode, (None if best is None else float(best))
+
     def _accumulate_val(self, values: Dict, batch_size: int):
         for key, value in values.items():
             if key == 'epoch_exact':
@@ -820,13 +828,20 @@ class FlowMol(pl.LightningModule):
                  ('loss_net', 'val_loss_net')]
         shown += [(feat, f'{feat}_val_loss') for feat in self.canonical_feat_order]
         summary = ' | '.join(f'{name} {means[key]:.4f}' for name, key in shown if key in means)
-        self.print(f'[val] epoch {self.current_epoch} step {self.global_step}: {summary}')
+
+        # Same rule as the checkpoint callback, which updates best.ckpt right after this hook.
+        monitor, mode, best = self._checkpoint_monitor()
+        value = means.get(monitor)
+        is_best = value is not None and (
+            best is None or (value < best if mode == 'min' else value > best))
+        mark = f'  <- best {monitor}' if is_best else ''
+        self.print(f'[val] epoch {self.current_epoch} step {self.global_step}: {summary}{mark}')
 
         path = getattr(self, 'val_metrics_file', None)
         if path is None:
             return
         path = Path(path)
-        row = {'epoch': self.current_epoch, 'step': self.global_step, **means}
+        row = {'epoch': self.current_epoch, 'step': self.global_step, 'best': int(is_best), **means}
         if path.exists():
             with open(path, newline='') as f:
                 fields = next(csv.reader(f))
