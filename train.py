@@ -5,7 +5,7 @@ import dgl
 from torch.utils.data import DataLoader
 import pytorch_lightning as pl
 from pytorch_lightning.callbacks import LearningRateMonitor, TQDMProgressBar
-from pytorch_lightning.callbacks.progress.tqdm_progress import Tqdm
+from pytorch_lightning.callbacks.progress.tqdm_progress import Tqdm, convert_inf
 from pytorch_lightning import seed_everything
 from pytorch_lightning.loggers import WandbLogger
 from pytorch_lightning.utilities import rank_zero_only
@@ -42,8 +42,13 @@ for _logger in ('pytorch_lightning.utilities.rank_zero', 'lightning_fabric.utili
     logging.getLogger(_logger).addFilter(_HideLightningNotices())
 
 class LossProgressBar(TQDMProgressBar):
-    """Train bar shows only total / FM / energy loss; validation results are printed
-    by FlowMol.on_validation_epoch_end instead of being put on the bar."""
+    """Train bar shows only total / FM / energy loss; validation and sampling results are
+    printed by FlowMol (after the validation bar closes) instead of being put on the bar.
+
+    Slurm logs are files, so every redraw is appended rather than overwritten. The overrides
+    below drop Lightning's redundant redraws: the validation bar keeps one final line, the
+    train bar is not redrawn after validation, and a new epoch starts with an empty postfix.
+    """
 
     SHOWN = {'train_total_loss': 'total', 'train_fm_loss': 'fm', 'train_energy_loss': 'energy'}
 
@@ -58,11 +63,25 @@ class LossProgressBar(TQDMProgressBar):
             desc=self.validation_description,
             position=2 * self.process_position,
             disable=self.is_disabled,
-            leave=False,
+            leave=True,
             dynamic_ncols=True,
             file=sys.stdout,
             bar_format=self.BAR_FORMAT,
         )
+
+    def on_train_epoch_start(self, trainer, *_):
+        self.train_progress_bar.set_description(f"Epoch {trainer.current_epoch}", refresh=False)
+        self.train_progress_bar.set_postfix({}, refresh=False)
+        self.train_progress_bar.reset(convert_inf(self.total_train_batches))
+        self.train_progress_bar.initial = 0
+
+    def on_train_epoch_end(self, trainer, pl_module):
+        if not self.train_progress_bar.disable:
+            self.train_progress_bar.set_postfix(self.get_metrics(trainer, pl_module), refresh=False)
+
+    def on_validation_end(self, trainer, pl_module):
+        self.val_progress_bar.close()
+        self.reset_dataloader_idx_tracker()
 
 
 # from models.ligand_edm import LigandEquivariantDiffusion

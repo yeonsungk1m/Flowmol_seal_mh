@@ -108,6 +108,8 @@ QM9 (Slurm): create `logs/`, build `data/flowmol_qm9` once with `sbatch slurm/qm
 Validation runs at the end of each epoch; its means are printed to `logs/<job_id>_out.log` and
 appended to `outputs/<job_id>/<run>/val_metrics.csv`; the epoch that improves `val_total_loss` is marked
 (`<- best` in the log, `best=1` in the CSV) and saved as `checkpoints/best.ckpt` next to `last.ckpt`.
+After validation, `mols_to_sample` molecules are generated every `sample_interval` epochs; their validity /
+stability / PoseBusters summary is printed as `[sample]` and saved to `<run>/sample_metrics.csv`.
 The progress bar shows the total / FM / energy loss.
 One GPU trains without DDP. If a job looks stuck, `scancel --signal=USR2 <job_id>` dumps every
 thread's stack to `logs/<job_id>_error.log` without stopping it.

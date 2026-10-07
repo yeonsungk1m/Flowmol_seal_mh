@@ -212,7 +212,7 @@ class FlowMol(pl.LightningModule):
         self.n_mols_to_sample = n_mols_to_sample # how many molecules to sample from the model during each sample/eval step during training
         self.sample_functional_validity = sample_functional_validity
         self.last_sample_marker = 0 # this is the epoch_exact value of the last time we sampled molecules from the model
-        self.sample_analyzer = SampleAnalyzer(processed_data_dir=processed_data_dir)
+        self.sample_analyzer = SampleAnalyzer(processed_data_dir=processed_data_dir, verbose=False)
 
 
         # record the last epoch value for training steps -  this is really hacky but it lets me
@@ -441,36 +441,6 @@ class FlowMol(pl.LightningModule):
 
         # update the learning rate
         self.lr_scheduler.step_lr(epoch_exact)
-
-        # sample and evaluate molecules if necessary; sample_interval <= 0 or n_mols_to_sample == 0 turns this off.
-        # n_mols_to_sample is the total across ranks (e.g. 100 -> 25 on each of 4 GPUs).
-        # Every rank must enter this block together; a slow rank otherwise stalls the next allreduce.
-        if (self.sample_interval > 0 and self.n_mols_to_sample > 0
-                and epoch_exact - self.last_sample_marker >= self.sample_interval):
-            self.last_sample_marker = epoch_exact
-            world_size = max(int(self.trainer.world_size), 1)
-            rank = int(self.trainer.global_rank)
-            base, rem = divmod(int(self.n_mols_to_sample), world_size)
-            n_local = base + (1 if rank < rem else 0)
-            if n_local == 0:
-                raise RuntimeError(
-                    f'n_mols_to_sample={self.n_mols_to_sample} is smaller than world_size={world_size}'
-                )
-            self.eval()
-            with torch.no_grad():
-                sampled_molecules = self.sample_random_sizes(n_molecules=n_local, device=g.device)
-            self.train()
-            sampled_mols_metrics = self.sample_analyzer.analyze(
-                sampled_molecules, 
-                energy_div=False, 
-                functional_validity=self.sample_functional_validity,
-                posebusters=True,
-            )
-            sampled_mols_metrics = {
-                key: float(value) for key, value in sampled_mols_metrics.items()
-            }
-            # Counts match across ranks, so the cross-rank mean is the mean over all molecules.
-            self.log_dict(sampled_mols_metrics, sync_dist=world_size > 1)
 
         # compute losses
         if self.seal_type == 'dynamic':
@@ -819,7 +789,11 @@ class FlowMol(pl.LightningModule):
         )
         if distributed:
             torch.distributed.all_reduce(packed)
-        if self.trainer.sanity_checking or not self.trainer.is_global_zero or not keys:
+        self._pending_prints = []
+        if self.trainer.sanity_checking:
+            return
+        self._sample_and_score()
+        if not self.trainer.is_global_zero or not keys:
             return
         n = len(keys)
         means = {k: (packed[i] / packed[n + i].clamp(min=1)).item() for i, k in enumerate(keys)}
@@ -835,13 +809,24 @@ class FlowMol(pl.LightningModule):
         is_best = value is not None and (
             best is None or (value < best if mode == 'min' else value > best))
         mark = f'  <- best {monitor}' if is_best else ''
-        self.print(f'[val] epoch {self.current_epoch} step {self.global_step}: {summary}{mark}')
+        self._pending_prints.insert(0, f'[val] epoch {self.current_epoch}: {summary}{mark}')
+        row = {'epoch': self.current_epoch, 'step': self.global_step, 'best': int(is_best), **means}
+        self._append_csv(getattr(self, 'val_metrics_file', None), row)
 
-        path = getattr(self, 'val_metrics_file', None)
+    def on_validation_end(self):
+        # Printed after the progress bar has closed the validation bar, so the lines are not
+        # interleaved with bar redraws in Slurm logs.
+        if self.trainer.is_global_zero:
+            for line in getattr(self, '_pending_prints', []):
+                print(line, flush=True)
+        self._pending_prints = []
+
+    @staticmethod
+    def _append_csv(path, row: Dict):
+        """Append one row; the header is fixed by the first row written to the file."""
         if path is None:
             return
         path = Path(path)
-        row = {'epoch': self.current_epoch, 'step': self.global_step, 'best': int(is_best), **means}
         if path.exists():
             with open(path, newline='') as f:
                 fields = next(csv.reader(f))
@@ -852,6 +837,55 @@ class FlowMol(pl.LightningModule):
             if f.tell() == 0:
                 writer.writeheader()
             writer.writerow(row)
+
+    def _sample_and_score(self):
+        """Sample molecules after validation and log their quality (validity, stability, PoseBusters).
+
+        Runs when sample_interval epochs have passed since the last round; sample_interval <= 0 or
+        n_mols_to_sample == 0 turns it off. n_mols_to_sample is the total across ranks
+        (e.g. 100 -> 25 on each of 4 GPUs); every rank runs this together.
+        """
+        if self.sample_interval <= 0 or self.n_mols_to_sample <= 0:
+            return
+        progress = self.current_epoch + 1 if not hasattr(self, 'batches_per_epoch') \
+            else self.last_epoch_exact + 1 / self.batches_per_epoch
+        if progress - self.last_sample_marker < self.sample_interval - 1e-6:
+            return
+        self.last_sample_marker = progress
+        world_size = max(int(self.trainer.world_size), 1)
+        rank = int(self.trainer.global_rank)
+        base, rem = divmod(int(self.n_mols_to_sample), world_size)
+        n_local = base + (1 if rank < rem else 0)
+        if n_local == 0:
+            raise RuntimeError(
+                f'n_mols_to_sample={self.n_mols_to_sample} is smaller than world_size={world_size}'
+            )
+        sampled_molecules = self.sample_random_sizes(n_molecules=n_local, device=self.device)
+        metrics = self.sample_analyzer.analyze(
+            sampled_molecules,
+            energy_div=False,
+            functional_validity=self.sample_functional_validity,
+            posebusters=True,
+        )
+        metrics = {key: float(value) for key, value in metrics.items()}
+        # Counts match across ranks, so the cross-rank mean is the mean over all molecules.
+        self.log_dict(metrics, sync_dist=world_size > 1)
+        if world_size > 1 and torch.distributed.is_initialized():
+            keys = sorted(metrics)
+            packed = torch.tensor([metrics[k] for k in keys], dtype=torch.float64, device=self.device)
+            torch.distributed.all_reduce(packed)
+            metrics = {k: (packed[i] / world_size).item() for i, k in enumerate(keys)}
+        if not self.trainer.is_global_zero:
+            return
+        shown = [('valid', 'frac_valid_mols'), ('connected', 'frac_connected'),
+                 ('stable_atom', 'frac_atoms_stable'), ('stable_mol', 'frac_mols_stable_valence'),
+                 ('pb_valid', 'pb_valid')]
+        summary = ' | '.join(f'{name} {metrics[key]:.3f}' for name, key in shown if key in metrics)
+        self._pending_prints.append(f'[sample] epoch {self.current_epoch} ({self.n_mols_to_sample} mols): {summary}')
+        sample_file = getattr(self, 'val_metrics_file', None)
+        if sample_file is not None:
+            self._append_csv(Path(sample_file).with_name('sample_metrics.csv'),
+                             {'epoch': self.current_epoch, 'step': self.global_step, **metrics})
 
     @torch.no_grad()
     def _maybe_probe_confidence(self, pred: LossNetInput, node_batch_idx: torch.Tensor, geom_index):

@@ -48,10 +48,12 @@ class SampleAnalyzer():
         dataset='geom_full_kekulized', 
         use_midi_valence=False,
         pb_workers=0,
-        pb_energy=False
+        pb_energy=False,
+        verbose=True, # print validity counts and PoseBusters progress
         ):
 
         self.processed_data_dir = processed_data_dir
+        self.verbose = verbose
 
         if self.processed_data_dir is None:
             self.processed_data_dir = Path(flowmol_root()) / 'data' / dataset
@@ -154,7 +156,8 @@ class SampleAnalyzer():
         if posebusters:
             rdmols = [sample.rdkit_mol for sample in sampled_molecules]
             
-            print('running bosebusters', flush=True)
+            if self.verbose:
+                print('running bosebusters', flush=True)
             df_pb = self.buster.bust(rdmols, None, None)
             pb_results = df_pb.mean().to_dict()
             pb_results = { f'pb_{key}': pb_results[key] for key in pb_results }
@@ -211,7 +214,8 @@ class SampleAnalyzer():
             error_strs.append(f"{key}: {error_message[key]}")
         error_strs.append(f"total: {len(sampled_molecules)}")
 
-        print(f"Error messages: {', '.join(error_strs)}", flush=True)
+        if self.verbose:
+            print(f"Error messages: {', '.join(error_strs)}", flush=True)
 
         results = {
             'frac_valid_mols': n_valid / len(sampled_molecules),
