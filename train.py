@@ -14,6 +14,12 @@ import dgl
 import sys
 import os
 import logging
+import faulthandler
+import signal
+
+# A run that looks stuck: `scancel --signal=USR2 <jobid>` prints every thread's stack to
+# stderr and keeps running. (Lightning keeps SIGUSR1 for Slurm requeueing.)
+faulthandler.register(signal.SIGUSR2, all_threads=True)
 
 # Match pose_estimation_experiment: avoid wandb 0.16.x METADATA crash
 os.environ.setdefault('WANDB__SAVE_REQUIREMENTS', 'false')
@@ -213,6 +219,12 @@ if __name__ == "__main__":
         trainer_config['limit_train_batches'] = 100
 
     trainer_config['use_distributed_sampler'] = True
+
+    # One GPU on one node: no DDP. flowmol3.yml asks for DDP, but a single process gains nothing
+    # from it and NCCL setup has stalled jobs on some nodes.
+    single_device = trainer_config.get('devices', 1) in (1, '1') and trainer_config.get('num_nodes', 1) in (1, '1')
+    if single_device and str(trainer_config.get('strategy', 'auto')).startswith('ddp'):
+        trainer_config['strategy'] = 'auto'
 
     # SEAL validation takes gradients w.r.t. coordinates (Langevin negatives, confidence probe),
     # which inference_mode forbids even under torch.enable_grad().

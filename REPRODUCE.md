@@ -109,6 +109,8 @@ Validation runs at the end of each epoch; its means are printed to `logs/<job_id
 appended to `outputs/<job_id>/<run>/val_metrics.csv`; the epoch that improves `val_total_loss` is marked
 (`<- best` in the log, `best=1` in the CSV) and saved as `checkpoints/best.ckpt` next to `last.ckpt`.
 The progress bar shows the total / FM / energy loss.
+One GPU trains without DDP. If a job looks stuck, `scancel --signal=USR2 <job_id>` dumps every
+thread's stack to `logs/<job_id>_error.log` without stopping it.
 
 ```bash
 sbatch slurm/qm9/baseline.sh
