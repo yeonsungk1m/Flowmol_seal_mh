@@ -102,8 +102,8 @@ CUDA_VISIBLE_DEVICES=0,1,2,3 bash slurm/train_dynamic_4gpu.sh
 
 Checkpoints land under `runs/runs_fm3/<run_name>_<wandb_id>/` (gitignored).
 
-QM9 (Slurm): build `data/flowmol_qm9` once with `python utils/prepare_qm9_smol.py`, create `logs/`,
-then submit from the repo root. Each job trains, then scores the val-best checkpoint with
+QM9 (Slurm): create `logs/`, build `data/flowmol_qm9` once with `sbatch slurm/qm9/prepare_data.sh`
+(`VALENCIES_ONLY=1` adds just the valency table to an existing directory), then submit from the repo root. Each job trains, then scores the val-best checkpoint with
 `evaluation/evaluate_paper.py` (needs `stats/`, not in git); outputs go to `outputs/<job_id>/`.
 
 ```bash
