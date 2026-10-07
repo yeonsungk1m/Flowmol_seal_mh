@@ -23,7 +23,7 @@ def collect_checkpoint_scores(ckpt_dir: Path) -> Dict[Path, float]:
         try:
             state = torch.load(ckpt, map_location="cpu", weights_only=False)
         except TypeError:
-            state = torch.load(ckpt, map_location="cpu")
+            state = torch.load(ckpt, map_location="cpu", weights_only=False)
 
         for cb_state in state.get("callbacks", {}).values():
             if not isinstance(cb_state, dict):

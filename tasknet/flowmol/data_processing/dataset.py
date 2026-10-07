@@ -39,7 +39,7 @@ class MoleculeDataset(torch.utils.data.Dataset):
 
         # load the marginal distributions of atom types and the conditional distribution of charges given atom type
         marginal_dists_file = processed_data_dir / 'train_data_marginal_dists.pt'
-        p_a, p_c, p_e, p_c_given_a = torch.load(marginal_dists_file)
+        p_a, p_c, p_e, p_c_given_a = torch.load(marginal_dists_file, weights_only=False)
 
         # add the marginal distributions as arguments to the prior sampling functions
         if self.prior_config['a']['type'] == 'marginal':
@@ -60,7 +60,7 @@ class MoleculeDataset(torch.utils.data.Dataset):
             raise NotImplementedError('unsupported dataset_name')
 
         # load data from processed data directory
-        data_dict = torch.load(data_file)
+        data_dict = torch.load(data_file, weights_only=False)
 
         self.positions = data_dict['positions']
         self.atom_types = data_dict['atom_types']

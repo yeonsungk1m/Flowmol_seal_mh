@@ -1031,7 +1031,7 @@ class FlowMol(pl.LightningModule):
 
     def build_n_atoms_dist(self, n_atoms_hist_file: str):
         """Builds the distribution of the number of atoms in a ligand."""
-        n_atoms, n_atom_counts = torch.load(n_atoms_hist_file)
+        n_atoms, n_atom_counts = torch.load(n_atoms_hist_file, weights_only=False)
         n_atoms_prob = n_atom_counts / n_atom_counts.sum()
         self.n_atoms_dist = torch.distributions.Categorical(probs=n_atoms_prob)
         self.n_atoms_map = n_atoms

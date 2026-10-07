@@ -29,7 +29,7 @@ def align_split(split: str, config: dict, n_cpus: int):
     data_file = processed_data_dir / f'{split}_data_processed.pt'
 
     # load data from processed data directory
-    data_dict = torch.load(data_file)
+    data_dict = torch.load(data_file, weights_only=False)
 
     # positions = data_dict['positions']
     # atom_types = data_dict['atom_types']

@@ -12,6 +12,7 @@ import wandb
 import dgl
 import sys
 import os
+import logging
 
 # Match pose_estimation_experiment: avoid wandb 0.16.x METADATA crash
 os.environ.setdefault('WANDB__SAVE_REQUIREMENTS', 'false')
@@ -19,6 +20,19 @@ os.environ.setdefault('WANDB__SAVE_REQUIREMENTS', 'false')
 # Torch 2.6+ defaults torch.load to weights_only=True, which refuses them.
 # These files are written by this script, so load them the old way.
 os.environ.setdefault('TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD', '1')
+
+
+class _HideLightningNotices(logging.Filter):
+    """Drop Lightning's tensor-core precision hint and per-rank device line from the logs.
+    Float32 matmul precision stays at PyTorch's default."""
+    def filter(self, record):
+        return not record.getMessage().startswith(("You are using a CUDA device", "LOCAL_RANK:"))
+
+
+# rank_zero_info goes through whichever rank_zero logger was imported last; cover both.
+for _logger in ('pytorch_lightning.utilities.rank_zero', 'lightning_fabric.utilities.rank_zero',
+                'pytorch_lightning.accelerators.cuda'):
+    logging.getLogger(_logger).addFilter(_HideLightningNotices())
 
 # from models.ligand_edm import LigandEquivariantDiffusion
 from flowmol.models.flowmol import FlowMol
