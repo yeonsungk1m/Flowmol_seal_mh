@@ -75,6 +75,29 @@ def convert_molecule(obj):
     return xyz, torch.nn.functional.one_hot(ids, 5).float(), charges.int(), idx, kind
 
 
+def write_valencies(data, output):
+    """Valencies seen in the training data, for FlowMol's SampleAnalyzer stability check.
+
+    Same file as process_geom.py writes for GEOM: {atom: {charge: [bond-order sums]}},
+    kekulized (integer bond orders), named so explicit_aromaticity is read as off.
+    """
+    bond_counts = data["edge_idx_array"].diff(dim=1).flatten().long()
+    mol_of_bond = torch.repeat_interleave(torch.arange(len(bond_counts)), bond_counts)
+    offset = data["node_idx_array"][:, 0].long()[mol_of_bond]
+    src = data["bond_idxs"][:, 0].long() + offset
+    dst = data["bond_idxs"][:, 1].long() + offset
+    order = data["bond_types"].long()
+    valence = torch.zeros(len(data["atom_types"]), dtype=torch.long)
+    valence.index_add_(0, src, order).index_add_(0, dst, order)
+    rows = torch.stack([data["atom_types"].argmax(-1), data["atom_charges"].long(), valence], dim=1)
+    table = {}
+    for atom, charge, value in torch.unique(rows, dim=0).tolist():
+        table.setdefault(ATOM_MAP[atom], {}).setdefault(charge, []).append(value)
+    path = output / "train_data_valencies_kekulized.json"
+    path.write_text(json.dumps(table))
+    return path
+
+
 def convert_split(source, output, limit=None):
     raw = source.read_bytes()
     records = pickle.loads(raw)
@@ -112,6 +135,7 @@ def convert_split(source, output, limit=None):
         joint = torch.bincount(atom_ids * 6 + charge_ids, minlength=30).reshape(5, 6).float()
         conditional = joint / joint.sum(-1, keepdim=True).clamp_min(1)
         torch.save((pa, pc, pe, conditional), output / "train_data_marginal_dists.pt")
+        write_valencies(data, output)
     return {"source": str(source.resolve()), "sha256": hashlib.sha256(raw).hexdigest(),
             "molecules": len(records), "atoms": na, "bonds": ne}
 
@@ -121,8 +145,14 @@ def main():
     p.add_argument("--input", default="/data/bioai/qm9/smol")
     p.add_argument("--output", default=str(Path(__file__).resolve().parents[1] / "data/flowmol_qm9"))
     p.add_argument("--limit", type=int, help="Smoke data only; use a separate output directory")
+    p.add_argument("--valencies-only", action="store_true",
+                   help="Only (re)write train_data_valencies_kekulized.json from an existing train_data_processed.pt")
     args = p.parse_args()
     output = Path(args.output)
+    if args.valencies_only:
+        data = torch.load(output / "train_data_processed.pt", weights_only=False)
+        print(f"Wrote {write_valencies(data, output)}")
+        return
     if output.exists() and any(output.iterdir()):
         raise FileExistsError(f"Refusing to overwrite nonempty directory: {output}")
     output.mkdir(parents=True, exist_ok=True)
