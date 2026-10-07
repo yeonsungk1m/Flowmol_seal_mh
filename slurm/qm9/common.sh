@@ -8,7 +8,8 @@ cd "$REPO_ROOT"
 # Conda/MKL activation hooks may read unset environment variables.
 set +u
 source "${CONDA_SH:-/data9/dohoonkim/miniconda3/etc/profile.d/conda.sh}"
-conda activate "${ENV_NAME:-flowmol}"
+# Built by setup/build_env_pro6000.sh; ENV_NAME=<env> to use another.
+conda activate "${ENV_NAME:-flowmol_bw}"
 set -u
 export PYTHONUNBUFFERED=1
 export PYTHONPATH="$REPO_ROOT:$REPO_ROOT/tasknet${PYTHONPATH:+:$PYTHONPATH}"
