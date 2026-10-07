@@ -29,6 +29,8 @@ def model_from_config(config: dict, seed_ckpt: Path = None) -> FlowMol:
     # get the sample interval (how many epochs between drawing/evaluating)
     sample_interval = config['training']['evaluation']['sample_interval']
     mols_to_sample = config['training']['evaluation']['mols_to_sample']
+    # REOS / ring metrics compare against the GEOM-drugs train set; turn off for other datasets
+    functional_validity = config['training']['evaluation'].get('functional_validity', True)
 
 
     # get the filepath of the n_atoms histogram
@@ -43,6 +45,7 @@ def model_from_config(config: dict, seed_ckpt: Path = None) -> FlowMol:
                                             marginal_dists_file=marginal_dists_file,
                                             sample_interval=sample_interval,
                                             n_mols_to_sample=mols_to_sample,
+                                            sample_functional_validity=functional_validity,
                                             vector_field_config=config['vector_field'],
                                             interpolant_scheduler_config=config['interpolant_scheduler'], 
                                             lr_scheduler_config=config['lr_scheduler'],
@@ -53,6 +56,7 @@ def model_from_config(config: dict, seed_ckpt: Path = None) -> FlowMol:
                         marginal_dists_file=marginal_dists_file,
                         sample_interval=sample_interval,
                         n_mols_to_sample=mols_to_sample,
+                        sample_functional_validity=functional_validity,
                         vector_field_config=config['vector_field'],
                         interpolant_scheduler_config=config['interpolant_scheduler'], 
                         lr_scheduler_config=config['lr_scheduler'],

@@ -16,6 +16,7 @@ training:
     val_loss_interval: 1.0     # validate once, at the end of each epoch
     sample_interval: 1.0       # sample and score molecules once per epoch; <= 0 turns it off
     mols_to_sample: 100        # molecules per sampling round, total across GPUs
+    functional_validity: false # REOS / ring metrics use a GEOM-drugs reference; QM9 ones come from evaluate_paper.py
 dataset:
   processed_data_dir: data/flowmol_qm9   # built by utils/prepare_qm9_smol.py
   dataset_name: qm9

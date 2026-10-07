@@ -70,6 +70,7 @@ class FlowMol(pl.LightningModule):
                  n_atom_charges: int = 6,
                  sample_interval: float = 1.0, # how often to sample molecules from the model, measured in epochs
                  n_mols_to_sample: int = 64, # how many molecules to sample from the model during each sample/eval step during training
+                 sample_functional_validity: bool = True, # REOS / ring metrics on those samples; the reference is GEOM-drugs train
                  time_scaled_loss: bool = True,
                  exclude_charges: bool = False,
                  weight_ae: bool = False, # whether or not to apply weights to the atom and edge losses (infrequent categories given more weight)
@@ -209,6 +210,7 @@ class FlowMol(pl.LightningModule):
 
         self.sample_interval = sample_interval # how often to sample molecules from the model, measured in epochs
         self.n_mols_to_sample = n_mols_to_sample # how many molecules to sample from the model during each sample/eval step during training
+        self.sample_functional_validity = sample_functional_validity
         self.last_sample_marker = 0 # this is the epoch_exact value of the last time we sampled molecules from the model
         self.sample_analyzer = SampleAnalyzer(processed_data_dir=processed_data_dir)
 
@@ -461,7 +463,7 @@ class FlowMol(pl.LightningModule):
             sampled_mols_metrics = self.sample_analyzer.analyze(
                 sampled_molecules, 
                 energy_div=False, 
-                functional_validity=True,
+                functional_validity=self.sample_functional_validity,
                 posebusters=True,
             )
             sampled_mols_metrics = {
