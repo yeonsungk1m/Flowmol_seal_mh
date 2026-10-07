@@ -39,6 +39,8 @@ outputs/*
 !outputs/.gitkeep
 stats/
 logs/
+data/
+stats/
 
 # Byte-compiled / optimized / DLL files
 __pycache__/
