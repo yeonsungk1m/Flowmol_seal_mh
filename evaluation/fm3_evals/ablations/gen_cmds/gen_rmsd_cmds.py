@@ -18,7 +18,7 @@ def parse_args():
 if __name__ == "__main__":
     args = parse_args()
 
-    script_path = Path(flowmol_root()) / 'fm3_evals/geometry/rmsd_energy.py'
+    script_path = Path(flowmol_root()) / 'evaluation/fm3_evals/geometry/rmsd_energy.py'
 
     for model_dir in args.models_dir.resolve().iterdir():
         if not model_dir.is_dir():

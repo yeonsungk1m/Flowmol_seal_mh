@@ -21,7 +21,7 @@ def main():
     )
     # all other args are passed through to test.py
     args, passthrough = parser.parse_known_args()
-    test_py = Path(flowmol_root()) / 'test.py'
+    test_py = Path(flowmol_root()) / 'evaluation/test.py'
     out = args.cmd_file
     out.parent.mkdir(parents=True, exist_ok=True)
 

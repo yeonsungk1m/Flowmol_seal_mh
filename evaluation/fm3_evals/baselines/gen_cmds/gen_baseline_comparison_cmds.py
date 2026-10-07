@@ -32,7 +32,7 @@ def main():
     # all other args are passed through to compute_baseline_comparison.py
     args, passthrough = parser.parse_known_args()
 
-    compute_script = Path(flowmol_root()) / 'fm3_evals/baselines/compute_baseline_comparison.py'
+    compute_script = Path(flowmol_root()) / 'evaluation/fm3_evals/baselines/compute_baseline_comparison.py'
     out = args.cmd_file
     out.parent.mkdir(parents=True, exist_ok=True)
 

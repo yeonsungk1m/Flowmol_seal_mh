@@ -17,7 +17,7 @@ def parse_args():
 if __name__ == "__main__":
     args = parse_args()
 
-    minimization_script = Path(flowmol_root()) / 'fm3_evals/geometry/xtb_optimization.py'
+    minimization_script = Path(flowmol_root()) / 'evaluation/fm3_evals/geometry/xtb_optimization.py'
 
     cmds = []
     for model_dir in args.models_dir.resolve().iterdir():
