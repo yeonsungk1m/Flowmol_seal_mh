@@ -105,6 +105,8 @@ Checkpoints land under `runs/runs_fm3/<run_name>_<wandb_id>/` (gitignored).
 QM9 (Slurm): create `logs/`, build `data/flowmol_qm9` once with `sbatch slurm/qm9/prepare_data.sh`
 (`VALENCIES_ONLY=1` adds just the valency table to an existing directory), then submit from the repo root. Each job trains, then scores the val-best checkpoint with
 `evaluation/evaluate_paper.py` (needs `stats/`, not in git); outputs go to `outputs/<job_id>/`.
+Validation runs at the end of each epoch; its means are printed to `logs/<job_id>_out.log` and
+appended to `outputs/<job_id>/<run>/val_metrics.csv`. The progress bar shows the total / FM / energy loss.
 
 ```bash
 sbatch slurm/qm9/baseline.sh

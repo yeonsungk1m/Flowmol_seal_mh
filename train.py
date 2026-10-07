@@ -5,6 +5,7 @@ import dgl
 from torch.utils.data import DataLoader
 import pytorch_lightning as pl
 from pytorch_lightning.callbacks import LearningRateMonitor, TQDMProgressBar
+from pytorch_lightning.callbacks.progress.tqdm_progress import Tqdm
 from pytorch_lightning import seed_everything
 from pytorch_lightning.loggers import WandbLogger
 from pytorch_lightning.utilities import rank_zero_only
@@ -33,6 +34,30 @@ class _HideLightningNotices(logging.Filter):
 for _logger in ('pytorch_lightning.utilities.rank_zero', 'lightning_fabric.utilities.rank_zero',
                 'pytorch_lightning.accelerators.cuda'):
     logging.getLogger(_logger).addFilter(_HideLightningNotices())
+
+class LossProgressBar(TQDMProgressBar):
+    """Train bar shows only total / FM / energy loss; validation results are printed
+    by FlowMol.on_validation_epoch_end instead of being put on the bar."""
+
+    SHOWN = {'train_total_loss': 'total', 'train_fm_loss': 'fm', 'train_energy_loss': 'energy'}
+
+    def get_metrics(self, trainer, pl_module):
+        metrics = super().get_metrics(trainer, pl_module)  # also drops v_num by omission
+        return {name: metrics[key] for key, name in self.SHOWN.items() if key in metrics}
+
+    def init_validation_tqdm(self):
+        # Lightning nests this bar below the train bar (position 1), which writes cursor-up
+        # codes ("\x1b[A") into Slurm log files. Draw it on the train bar's line instead.
+        return Tqdm(
+            desc=self.validation_description,
+            position=2 * self.process_position,
+            disable=self.is_disabled,
+            leave=False,
+            dynamic_ncols=True,
+            file=sys.stdout,
+            bar_format=self.BAR_FORMAT,
+        )
+
 
 # from models.ligand_edm import LigandEquivariantDiffusion
 from flowmol.models.flowmol import FlowMol
@@ -172,6 +197,10 @@ if __name__ == "__main__":
     # create model
     model: FlowMol = model_from_config(config, seed_ckpt=args.seed_model)
 
+    # per-epoch validation means, appended by FlowMol.on_validation_epoch_end
+    if rank_zero_only.rank == 0:
+        model.val_metrics_file = run_dir / 'val_metrics.csv'
+
     # get pl trainer config
     trainer_config = config['training']['trainer_args']
 
@@ -196,7 +225,7 @@ if __name__ == "__main__":
         refresh_rate = 1
     else:
         refresh_rate = 20
-    pbar_callback = TQDMProgressBar(refresh_rate=refresh_rate)
+    pbar_callback = LossProgressBar(refresh_rate=refresh_rate)
 
     callbacks = [checkpoint_callback, pbar_callback]
     if 'ema_decay' in config['training'] and config['training']['ema_decay'] > 0:

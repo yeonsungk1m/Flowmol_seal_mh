@@ -8,6 +8,7 @@ import torch.nn.functional as fn
 from torch.distributions import Exponential
 from pathlib import Path
 from dataclasses import replace
+import csv
 
 from flowmol.models.lr_scheduler import LRScheduler
 from flowmol.models.interpolant_scheduler import InterpolantScheduler
@@ -215,6 +216,9 @@ class FlowMol(pl.LightningModule):
         # record the last epoch value for training steps -  this is really hacky but it lets me
         # align the validation losses with the correspoding training epoch value on W&B
         self.last_epoch_exact = 0
+
+        # validation means are appended here as CSV when set (train.py points it at the run directory)
+        self.val_metrics_file = None
 
         self.save_hyperparameters()
 
@@ -479,20 +483,26 @@ class FlowMol(pl.LightningModule):
         for key in losses:
             train_log_dict[f'{key}_train_loss'] = losses[key]
 
-        total_loss = self._supervised_total(losses, g.device)
+        fm_loss = self._supervised_total(losses, g.device)
+        total_loss, loss_energy = fm_loss, None
         if self.seal_type == 'static':
             pred, _ = self._seal_inputs(g, vf_output, condition)
             energy_hat = self.loss_net(pred)
             loss_energy = self._seal_task_energy(energy_hat) * self._seal_energy_scale()
-            train_log_dict['train_sup_loss'] = total_loss
-            total_loss = total_loss + loss_energy
-            train_log_dict['train_energy_loss'] = loss_energy
+            total_loss = fm_loss + loss_energy
             train_log_dict['train_e_diff'] = energy_hat.mean()
 
         self.log_dict(train_log_dict, sync_dist=True)
-        self.log('train_total_loss', total_loss, prog_bar=True, on_step=True, sync_dist=True)
+        self._log_train_losses(total_loss, fm_loss, loss_energy)
 
         return total_loss
+
+    def _log_train_losses(self, total_loss, fm_loss, energy_loss=None):
+        """Per-step losses, also shown on the train progress bar (see train.py)."""
+        self.log('train_total_loss', total_loss, prog_bar=True, on_step=True, sync_dist=True)
+        self.log('train_fm_loss', fm_loss, prog_bar=True, on_step=True, sync_dist=True)
+        if energy_loss is not None:
+            self.log('train_energy_loss', energy_loss, prog_bar=True, on_step=True, sync_dist=True)
 
     def _seal_geom_index(self, g, node_batch_idx, batch_num_nodes, real):
         """Build bond/angle/dihedral/clash index from GT topology for this batch."""
@@ -709,8 +719,6 @@ class FlowMol(pl.LightningModule):
         train_log_dict = {'epoch_exact': epoch_exact}
         for key in losses:
             train_log_dict[f'{key}_train_loss'] = losses[key]
-        train_log_dict['train_sup_loss'] = l_sup
-        train_log_dict['train_energy_loss'] = loss_energy
         train_log_dict['train_loss_net'] = loss_loss_net
         train_log_dict['train_loss_neg'] = loss_neg
         for key, value in neg_stats.items():
@@ -726,7 +734,7 @@ class FlowMol(pl.LightningModule):
         train_log_dict['train_e_diff'] = (energy_hat_task - energy_gt).mean()
 
         self.log_dict(train_log_dict, sync_dist=True)
-        self.log('train_total_loss', total_loss, prog_bar=True, on_step=True, sync_dist=True)
+        self._log_train_losses(total_loss, l_sup, loss_energy)
         return total_loss
     
     def validation_step(self, g: dgl.DGLGraph, batch_idx: int):
@@ -742,7 +750,7 @@ class FlowMol(pl.LightningModule):
         # val_total_loss (the checkpoint monitor) is the task-net objective: flow loss plus,
         # with SEAL, the weighted loss-net energy of the prediction.
         total_loss = self._supervised_total(losses, g.device)
-        val_log_dict['val_flow_loss'] = total_loss
+        val_log_dict['val_fm_loss'] = total_loss
 
         if self.seal_enabled:
             pred, gold = self._seal_inputs(g, vf_output, condition)
@@ -766,9 +774,67 @@ class FlowMol(pl.LightningModule):
                 self._maybe_probe_confidence(pred, node_batch_idx, geom_index)
 
         self.log_dict(val_log_dict, batch_size=g.batch_size, sync_dist=True)
-        self.log('val_total_loss', total_loss, prog_bar=True, batch_size=g.batch_size, on_step=True, sync_dist=True)
+        self.log('val_total_loss', total_loss, batch_size=g.batch_size, sync_dist=True)
+        self._accumulate_val({**val_log_dict, 'val_total_loss': total_loss}, g.batch_size)
 
         return total_loss
+
+    def on_validation_epoch_start(self):
+        self._val_sums, self._val_counts = {}, {}
+
+    def _accumulate_val(self, values: Dict, batch_size: int):
+        for key, value in values.items():
+            if key == 'epoch_exact':
+                continue
+            self._val_sums[key] = self._val_sums.get(key, 0.0) + float(value) * batch_size
+            self._val_counts[key] = self._val_counts.get(key, 0) + batch_size
+
+    def on_validation_epoch_end(self):
+        """Print this validation run's means to stdout and append them to ``val_metrics_file``.
+
+        Means are batch-size weighted and pooled over ranks. Keys can differ between
+        ranks (e.g. negative stats), so the key set is gathered first.
+        """
+        keys = set(self._val_sums)
+        distributed = torch.distributed.is_available() and torch.distributed.is_initialized() \
+            and torch.distributed.get_world_size() > 1
+        if distributed:
+            gathered = [None] * torch.distributed.get_world_size()
+            torch.distributed.all_gather_object(gathered, sorted(keys))
+            keys = set().union(*gathered)
+        keys = sorted(keys)
+        packed = torch.tensor(
+            [self._val_sums.get(k, 0.0) for k in keys] + [float(self._val_counts.get(k, 0)) for k in keys],
+            dtype=torch.float64, device=self.device,
+        )
+        if distributed:
+            torch.distributed.all_reduce(packed)
+        if self.trainer.sanity_checking or not self.trainer.is_global_zero or not keys:
+            return
+        n = len(keys)
+        means = {k: (packed[i] / packed[n + i].clamp(min=1)).item() for i, k in enumerate(keys)}
+
+        shown = [('total', 'val_total_loss'), ('fm', 'val_fm_loss'), ('energy', 'val_energy_loss'),
+                 ('loss_net', 'val_loss_net')]
+        shown += [(feat, f'{feat}_val_loss') for feat in self.canonical_feat_order]
+        summary = ' | '.join(f'{name} {means[key]:.4f}' for name, key in shown if key in means)
+        self.print(f'[val] epoch {self.current_epoch} step {self.global_step}: {summary}')
+
+        path = getattr(self, 'val_metrics_file', None)
+        if path is None:
+            return
+        path = Path(path)
+        row = {'epoch': self.current_epoch, 'step': self.global_step, **means}
+        if path.exists():
+            with open(path, newline='') as f:
+                fields = next(csv.reader(f))
+        else:
+            fields = list(row)
+        with open(path, 'a', newline='') as f:
+            writer = csv.DictWriter(f, fieldnames=fields, extrasaction='ignore')
+            if f.tell() == 0:
+                writer.writeheader()
+            writer.writerow(row)
 
     @torch.no_grad()
     def _maybe_probe_confidence(self, pred: LossNetInput, node_batch_idx: torch.Tensor, geom_index):
