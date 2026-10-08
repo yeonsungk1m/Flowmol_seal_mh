@@ -5,7 +5,7 @@ Negative Δ is molecule RMSE (no MMFF). Comparison is gold_anchor:
 
   hinge: relu(margin_ratio * α * RMSE(gt, neg) - E(neg) + E(gt))
   cali:  hinge + cali_beta * relu(E(neg) - E(gt) - margin_ratio * α * RMSE)
-  regression: (E(neg) - α * RMSE(gt, neg))^2
+  regression: E(gt)^2 + (E(neg) - α * RMSE(gt, neg))^2
 
 ``seal.margin_negative_modes`` is a comma-separated list, e.g.
 ``interpolation:4,noise:2,topk:4,langevin:4``. Empty or ``none`` disables this.
@@ -449,12 +449,15 @@ def regression_negatives_loss(
     node_mask: Optional[torch.Tensor] = None,
     delta: Optional[torch.Tensor] = None,
 ) -> Tuple[torch.Tensor, Dict[str, float]]:
-    """(E(neg) - Δ(gt, neg))^2. Default Δ is α * RMSE."""
+    """Per (gt, neg) pair: E(gt)^2 + (E(neg) - Δ(gt, neg))^2, averaged over K.
+
+    Same form as the pred-gold regression term. Default Δ is α * RMSE.
+    """
     if delta is None:
         delta = margin_alpha * rmse_per_negative(
             neg, x_gt, node_batch_idx, batch_num_nodes, node_mask=node_mask
         )
-    terms = (energy_neg - delta.detach()).square()
+    terms = energy_gt.reshape(-1, 1).square() + (energy_neg - delta.detach()).square()
     e_gap = energy_neg.detach() - energy_gt.detach().reshape(-1, 1)
     stats = {
         "neg_k": float(energy_neg.shape[1]),
