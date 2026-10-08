@@ -2,14 +2,20 @@
 
 Two updates, both with the loss-net held fixed:
 
-1. Pose update (``eval_gbi_metrics.py``). The generated coordinates ``y``
+1. Pose update (``gbi_eval.py pos``). The generated coordinates ``y``
    (``x_1``) are stepped by the energy gradient,
-   ``y <- y - eps * grad_y mean(E)``. Atom types, charges, and bonds stay
-   fixed. A line search keeps a step only when that molecule's energy falls.
+   ``y <- y - eps * grad_y sum(E)``. Molecules are independent, so the sum
+   keeps ``eps`` from depending on the batch size. Atom types, charges, and
+   bonds stay fixed. A line search keeps a step only when that molecule's
+   energy falls.
 
-2. Weight update (``eval_gbi_weight_opt.py``). Task-network weights ``W``
+2. Weight update (``gbi_eval.py weight``). Task-network weights ``W``
    (``vector_field``) are adapted per batch and then reset to ``W0``.
-   Objective: ``mean(E) + alpha * ||W - W0||^2``.
+   Objective: ``mean(E) + alpha * ||W - W0||^2``. The updated ``y`` is the
+   batch re-sampled from the same prior with the adapted weights.
+
+Both updates return the batch before and after the update as molecule
+snapshots, so the two sets can be scored by the regular sample metrics.
 
 There is no SMPL module. The frozen counterpart of SMPL is the loss-net
 together with the discrete molecular graph. ``--train_scope last_layer``
@@ -30,6 +36,7 @@ import torch.nn as nn
 from flowmol.data_processing.utils import (
     build_edge_idxs,
     get_batch_idxs,
+    get_edge_batch_idxs,
     get_upper_edge_mask,
 )
 from flowmol.models.margin_negatives import fake_atom_mask
@@ -285,9 +292,28 @@ def integrate_graph(
     node_batch_idx: torch.Tensor,
     upper_edge_mask: torch.Tensor,
     n_timesteps: int,
-    stochasticity: Optional[float] = 0.0,
-    high_confidence_threshold: Optional[float] = 0.0,
+    stochasticity: Optional[float] = None,
+    high_confidence_threshold: Optional[float] = None,
+    grad_last_k: Optional[int] = None,
 ) -> dgl.DGLGraph:
+    """Integrate prior -> sample. ``None`` stochasticity/threshold use the model defaults.
+
+    ``grad_last_k`` keeps autograd only for the last ``k`` Euler steps; earlier
+    steps run under ``no_grad``. ``None`` keeps the whole trajectory.
+    """
+    if grad_last_k is not None:
+        if model.parameterization != "ctmc":
+            raise ValueError("grad_last_k is only implemented for the ctmc parameterization.")
+        return _integrate_ctmc_truncated(
+            model.vector_field,
+            g,
+            node_batch_idx,
+            upper_edge_mask,
+            int(n_timesteps),
+            int(grad_last_k),
+            stochasticity=stochasticity,
+            high_confidence_threshold=high_confidence_threshold,
+        )
     kwargs = dict(
         upper_edge_mask=upper_edge_mask,
         n_timesteps=int(n_timesteps),
@@ -297,6 +323,147 @@ def integrate_graph(
         kwargs["stochasticity"] = stochasticity
         kwargs["high_confidence_threshold"] = high_confidence_threshold
     return model.vector_field.integrate(g, node_batch_idx, **kwargs)
+
+
+def _integrate_ctmc_truncated(
+    vector_field,
+    g: dgl.DGLGraph,
+    node_batch_idx: torch.Tensor,
+    upper_edge_mask: torch.Tensor,
+    n_timesteps: int,
+    grad_last_k: int,
+    stochasticity: Optional[float] = None,
+    high_confidence_threshold: Optional[float] = None,
+) -> dgl.DGLGraph:
+    """Same steps as ``CTMCVectorField.integrate``, with autograd on the last ``k`` only."""
+    if grad_last_k < 1:
+        raise ValueError("grad_last_k must be >= 1")
+    edge_batch_idx = get_edge_batch_idxs(g)
+    t = torch.linspace(0, 1, n_timesteps, device=g.device)
+    alpha_t = vector_field.interpolant_scheduler.alpha_t(t)
+    alpha_t_prime = vector_field.interpolant_scheduler.alpha_t_prime(t)
+
+    for feat in vector_field.canonical_feat_order:
+        data_src = g.edata if feat == "e" else g.ndata
+        data_src[f"{feat}_t"] = data_src[f"{feat}_0"]
+
+    n_steps = t.shape[0] - 1
+    first_grad_step = max(1, n_steps - grad_last_k + 1)
+    grad_allowed = torch.is_grad_enabled()
+    dst_dict = None
+    for s_idx in range(1, t.shape[0]):
+        with torch.set_grad_enabled(grad_allowed and s_idx >= first_grad_step):
+            g, dst_dict = vector_field.step(
+                g,
+                t[s_idx],
+                t[s_idx - 1],
+                alpha_t[s_idx - 1],
+                alpha_t[s_idx],
+                alpha_t_prime[s_idx - 1],
+                node_batch_idx,
+                edge_batch_idx,
+                upper_edge_mask,
+                cat_temp_func=vector_field.cat_temp_func,
+                forward_weight_func=vector_field.forward_weight_func,
+                dfm_type="campbell",
+                stochasticity=stochasticity,
+                high_confidence_threshold=high_confidence_threshold,
+                last_step=s_idx == n_steps,
+                prev_dst_dict=dst_dict,
+            )
+
+    for feat in vector_field.canonical_feat_order:
+        data_src = g.edata if feat == "e" else g.ndata
+        data_src[f"{feat}_1"] = data_src[f"{feat}_t"]
+    return g
+
+
+def snapshot_molecules(g: dgl.DGLGraph, positions: Optional[torch.Tensor] = None) -> dict:
+    """Detached CPU copy of the generated molecules in ``g``.
+
+    ``positions`` overrides ``x_1``. Edges follow ``build_edge_idxs`` order, so a
+    snapshot can be rebuilt on a fresh graph with the same atom counts.
+    """
+    snap = {"n_atoms": g.batch_num_nodes().detach().cpu().clone()}
+    x_1 = g.ndata["x_1"] if positions is None else positions
+    snap["x_1"] = x_1.detach().cpu().clone()
+    for feat in ("a_1", "c_1"):
+        if feat in g.ndata:
+            snap[feat] = g.ndata[feat].detach().cpu().clone()
+    snap["e_1"] = g.edata["e_1"].detach().cpu().clone()
+    return snap
+
+
+def select_snapshot(snaps: List[dict], choice: torch.Tensor) -> dict:
+    """Per molecule ``b``, take every feature from ``snaps[choice[b]]``.
+
+    All snapshots must share atom counts (same prior, same complete graph).
+    """
+    n_atoms = snaps[0]["n_atoms"]
+    if any(not torch.equal(snap["n_atoms"], n_atoms) for snap in snaps):
+        raise ValueError("Snapshots have different atom counts.")
+    choice = choice.detach().cpu().long()
+    node_choice = choice.repeat_interleave(n_atoms)
+    edge_choice = choice.repeat_interleave(n_atoms * (n_atoms - 1))
+    out = {"n_atoms": n_atoms.clone()}
+    for key in snaps[0]:
+        if key == "n_atoms":
+            continue
+        stacked = torch.stack([snap[key] for snap in snaps], dim=0)
+        rows = edge_choice if key == "e_1" else node_choice
+        out[key] = stacked[rows, torch.arange(stacked.shape[1])]
+    return out
+
+
+def molecules_from_snapshot(model, snap: dict) -> list:
+    """Build ``SampledMolecule`` objects the same way ``FlowMol.sample`` does."""
+    from flowmol.analysis.molecule_builder import SampledMolecule
+
+    g, _, upper_edge_mask = empty_batch_graph(snap["n_atoms"], torch.device("cpu"))
+    for key in ("x_1", "a_1", "c_1"):
+        if key in snap:
+            g.ndata[key] = snap[key]
+    g.edata["e_1"] = snap["e_1"]
+    g.edata["ue_mask"] = upper_edge_mask
+    return [
+        SampledMolecule(
+            g_i,
+            model.atom_type_map,
+            ctmc_mol=model.parameterization == "ctmc",
+            fake_atoms=model.fake_atoms,
+            build_xt_traj=False,
+            build_ep_traj=False,
+            exclude_charges=model.exclude_charges,
+            explicit_aromaticity=model.explicit_aromaticity,
+        )
+        for g_i in dgl.unbatch(g)
+    ]
+
+
+def write_sdf(molecules: list, path: Path, name_by_index: bool = False) -> int:
+    """Write RDKit molecules like ``test.py``. Failed builds are skipped.
+
+    ``name_by_index`` sets each record's title to its index in ``molecules``,
+    so SDFs that skip different failures can still be paired by molecule.
+    Writes to a temp file first so a partial SDF never appears under ``path``.
+    """
+    from rdkit import Chem
+
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    writer = Chem.SDWriter(str(tmp))
+    writer.SetKekulize(False)
+    n_written = 0
+    for index, mol in enumerate(molecules):
+        if mol.rdkit_mol is not None:
+            if name_by_index:
+                mol.rdkit_mol.SetProp("_Name", str(index))
+            writer.write(mol.rdkit_mol)
+            n_written += 1
+    writer.close()
+    tmp.replace(path)
+    return n_written
 
 
 def gbi_step_positions(
@@ -322,7 +489,7 @@ def gbi_step_positions(
     y_leaf = positions.detach().requires_grad_(True)
     with torch.enable_grad():
         energy = molecule_energy(model, g, y_leaf)
-        grad = torch.autograd.grad(energy.mean(), y_leaf)[0]
+        grad = torch.autograd.grad(energy.sum(), y_leaf)[0]
     grad = grad.detach()
     if fake is not None:
         grad = grad.clone()
@@ -383,8 +550,8 @@ def run_position_gbi(
     line_search: bool = True,
     line_search_max_tries: int = 8,
     line_search_shrink: float = 0.5,
-    stochasticity: float = 0.0,
-    high_confidence_threshold: float = 0.0,
+    stochasticity: Optional[float] = None,
+    high_confidence_threshold: Optional[float] = None,
     device: torch.device,
 ) -> dict:
     """Sample one batch, then refine coordinates for ``num_iters`` steps."""
@@ -405,6 +572,7 @@ def run_position_gbi(
         positions = g.ndata["x_1"].detach().clone()
 
     initial_positions = positions.clone()
+    before = snapshot_molecules(g)
     energies = [molecule_energy(model, g, positions).detach()]
     n_accept = []
     coord_deltas = []
@@ -431,22 +599,9 @@ def run_position_gbi(
         "coord_rms": float((positions - initial_positions).pow(2).mean().sqrt().item()),
         "positions": positions,
         "graph": g,
+        "before": before,
+        "after": snapshot_molecules(g, positions),
     }
-
-
-def _select_best(
-    energies: List[torch.Tensor],
-    positions: List[torch.Tensor],
-    node_batch_idx: torch.Tensor,
-) -> Tuple[torch.Tensor, torch.Tensor]:
-    best_energy = energies[0].detach().clone()
-    best_positions = positions[0].detach().clone()
-    for energy, pose in zip(energies[1:], positions[1:]):
-        better = energy < best_energy
-        best_energy = torch.where(better, energy, best_energy)
-        node_better = better[node_batch_idx].unsqueeze(-1)
-        best_positions = torch.where(node_better, pose, best_positions)
-    return best_energy, best_positions
 
 
 def optimize_batch_weights(
@@ -460,13 +615,20 @@ def optimize_batch_weights(
     alpha: float,
     n_timesteps: int,
     device: torch.device,
-    stochasticity: float = 0.0,
-    high_confidence_threshold: float = 0.0,
+    stochasticity: Optional[float] = None,
+    high_confidence_threshold: Optional[float] = None,
+    grad_last_k: Optional[int] = None,
+    return_iterates: bool = False,
 ) -> dict:
     """SGD on one batch. Weights are restored to ``W0`` before the first step.
 
     The prior is drawn once and reused, matching a fixed input that is
-    re-forwarded after every parameter update.
+    re-forwarded after every parameter update. Iterate ``i`` is the batch
+    sampled with ``W_i``; iterate 0 is the plain sample from ``W0``.
+
+    Returns snapshots ``before`` (W0), ``after_last`` (W_T), and
+    ``after_best`` (per molecule, the iterate with the lowest energy).
+    ``return_iterates`` adds ``iterates``, the snapshot of every ``W_i``.
     """
     restore_state(model, base_state)
     model.eval()
@@ -491,24 +653,21 @@ def optimize_batch_weights(
                 n_timesteps,
                 stochasticity=stochasticity,
                 high_confidence_threshold=high_confidence_threshold,
+                grad_last_k=grad_last_k,
             )
-            positions = g.ndata["x_1"]
-            energy = molecule_energy(model, g, positions)
-            return energy, positions, node_batch_idx
+            energy = molecule_energy(model, g, g.ndata["x_1"])
+            return energy, g
 
         return _call_with_seed(prior_seed, _integrate)
 
     energies: List[torch.Tensor] = []
-    poses: List[torch.Tensor] = []
-    with torch.no_grad():
-        energy0, pose0, node_batch_idx0 = _forward()
-    energies.append(energy0.detach())
-    poses.append(pose0.detach())
-
+    snaps: List[dict] = []
     grad_norm = 0.0
     for _ in range(int(num_iters)):
         optimizer.zero_grad(set_to_none=True)
-        energy, _pose, _idx = _forward()
+        energy, g = _forward()
+        energies.append(energy.detach())
+        snaps.append(snapshot_molecules(g))
         loss = energy.mean() + float(alpha) * weight_regularizer(model, base_params)
         loss.backward()
         total_sq = 0.0
@@ -517,16 +676,23 @@ def optimize_batch_weights(
                 total_sq += float(param.grad.detach().pow(2).sum().item())
         grad_norm = total_sq ** 0.5
         optimizer.step()
-        with torch.no_grad():
-            energy_new, pose_new, node_batch_idx0 = _forward()
-        energies.append(energy_new.detach())
-        poses.append(pose_new.detach())
+        del energy, g, loss
+    with torch.no_grad():
+        energy, g = _forward()
+    energies.append(energy.detach())
+    snaps.append(snapshot_molecules(g))
 
-    best_energy, best_positions = _select_best(energies, poses, node_batch_idx0)
+    energy_hist = torch.stack(energies, dim=0).cpu()  # (T+1, B)
+    best_energy, best_iter = energy_hist.min(dim=0)
+    extra = {"iterates": snaps} if return_iterates else {}
     return {
-        "energies": torch.stack(energies, dim=0),  # (T+1, B)
+        **extra,
+        "energies": energy_hist,
         "best_energy": best_energy,
-        "best_positions": best_positions,
+        "best_iter": best_iter,
+        "before": snaps[0],
+        "after_last": snaps[-1],
+        "after_best": select_snapshot(snaps, best_iter),
         "grad_norm": grad_norm,
         "entry_delta": entry_delta,
         "exit_delta": max_state_delta(model, base_state, trainable_names),
@@ -553,6 +719,16 @@ def load_model(checkpoint: Optional[str], model_dir: Optional[str], device: torc
         )
     freeze_loss_net(model)
     return model
+
+
+def load_loss_net_weights(model, checkpoint: str) -> None:
+    """Replace model.loss_net weights with the ``loss_net.*`` entries of another checkpoint."""
+    state = torch.load(checkpoint, map_location="cpu", weights_only=False)["state_dict"]
+    sub = {k[len("loss_net."):]: v for k, v in state.items() if k.startswith("loss_net.")}
+    if not sub:
+        raise RuntimeError(f"{checkpoint} has no loss_net.* weights.")
+    model.loss_net.load_state_dict(sub)
+    freeze_loss_net(model)
 
 
 def write_iteration_json(path: Path, payload: dict) -> None:
