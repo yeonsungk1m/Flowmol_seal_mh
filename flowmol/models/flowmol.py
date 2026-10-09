@@ -1,5 +1,7 @@
 from typing import Dict, List, Optional, Tuple
+import os
 import torch
+import torch.distributed as dist
 import torch.optim as optim
 import torch.nn as nn
 import pytorch_lightning as pl
@@ -41,6 +43,20 @@ from flowmol.data_processing.priors import inference_prior_register, edge_prior
 from flowmol.analysis.molecule_builder import SampledMolecule
 from flowmol.analysis.metrics import SampleAnalyzer
 from einops import rearrange
+
+
+def _dist_sum_(*tensors: torch.Tensor) -> None:
+    """In-place sum across DDP ranks. No-op for a single process.
+
+    Every rank that enters the hedge probe must call this. The EMA probe does not.
+    """
+    if not dist.is_available() or not dist.is_initialized():
+        return
+    if dist.get_world_size() < 2:
+        return
+    for tensor in tensors:
+        dist.all_reduce(tensor, op=dist.ReduceOp.SUM)
+
 
 class FlowMol(pl.LightningModule):
 
@@ -277,7 +293,19 @@ class FlowMol(pl.LightningModule):
                 )
                 self._pose_head_weights = list(self.multihead_pose_prior)
                 conf_cfg = ConfidenceConfig.from_seal_dict(self.seal_config)
-                self.head_conf = HeadConfidence(conf_cfg, n_heads=h)
+                self.head_conf = HeadConfidence(
+                    conf_cfg, n_heads=h, head_order=self.seal_head_order,
+                )
+                if conf_cfg.weighting == "hedge" and os.environ.get(
+                    "SLURM_PROCID", os.environ.get("RANK", "0")
+                ) == "0":
+                    print(
+                        "Head confidence weighting=hedge "
+                        f"eta={conf_cfg.hedge_eta} mode={conf_cfg.mode}; "
+                        "sum-1 lambda (pose softmax(s), loss softmax(-s)). "
+                        f"The first {conf_cfg.warmup_epochs} epoch(s) are not "
+                        "accumulated. DDP sums probe counts before the update."
+                    )
             self.seal_neg_margin_ratio = float(
                 self.seal_config.get('margin_neg_margin_ratio',
                                      self.seal_config.get('margin_ratio', 1.0))
@@ -292,6 +320,8 @@ class FlowMol(pl.LightningModule):
         self.sample_interval = sample_interval # how often to sample molecules from the model, measured in epochs
         self.n_mols_to_sample = n_mols_to_sample # how many molecules to sample from the model during each sample/eval step during training
         self.last_sample_marker = 0 # this is the epoch_exact value of the last time we sampled molecules from the model
+        self.last_probe_marker = 0.0
+        self._weight_probe_loader = None
         self.sample_analyzer = SampleAnalyzer(processed_data_dir=processed_data_dir)
 
 
@@ -360,6 +390,82 @@ class FlowMol(pl.LightningModule):
     def on_train_start(self):
         if self.seal_type == 'static' and self.loss_net is not None:
             self.loss_net.eval()
+        conf = getattr(self, "head_conf", None)
+        if conf is not None and conf.cfg.enabled:
+            self._weight_probe_loader = self.trainer.datamodule.weight_probe_dataloader()
+            if int(self.global_rank) == 0:
+                print(
+                    "Dedicated weight probe: "
+                    f"interval={conf.cfg.probe_interval} "
+                    f"max_batches/rank={conf.cfg.probe_max_batches} "
+                    f"warmup={conf.cfg.warmup_epochs} "
+                    f"weighting={conf.cfg.weighting}. "
+                    "Does not use limit_val_batches or val_total_loss."
+                )
+
+    def on_save_checkpoint(self, checkpoint):
+        # Probe marker and weights live outside Lightning state. Store them so
+        # resume does not reset lambda or re-step the same slot.
+        super().on_save_checkpoint(checkpoint)
+        conf = getattr(self, "head_conf", None)
+        if conf is None:
+            return
+        if conf.cfg.enabled:
+            checkpoint["head_confidence_probe"] = {
+                "last_probe_marker": float(self.last_probe_marker),
+            }
+            checkpoint["head_confidence_state"] = conf.state_dict()
+            # Older keys kept so already-running EMA / Hedge resumes still load.
+            if conf.confidence is not None:
+                checkpoint["head_confidence_ema"] = list(conf.confidence)
+            if conf.hedge is not None:
+                checkpoint["head_confidence_hedge"] = conf.hedge.state_dict()
+
+    def on_load_checkpoint(self, checkpoint):
+        super().on_load_checkpoint(checkpoint)
+        conf = getattr(self, "head_conf", None)
+        if conf is None:
+            return
+        probe_state = checkpoint.get("head_confidence_probe")
+        if isinstance(probe_state, dict) and "last_probe_marker" in probe_state:
+            self.last_probe_marker = float(probe_state["last_probe_marker"])
+        loaded = False
+        unified = checkpoint.get("head_confidence_state")
+        if isinstance(unified, dict) and unified.get("name") == conf.cfg.weighting:
+            conf.load_state_dict(unified)
+            loaded = True
+        elif conf.cfg.weighting == "ema":
+            ema = checkpoint.get("head_confidence_ema")
+            if ema is not None and len(ema) == conf.n_heads:
+                conf.load_state_dict(
+                    {"name": "ema", "algo": {"confidence": list(ema)}}
+                )
+                loaded = True
+        elif conf.cfg.weighting == "hedge":
+            blob = checkpoint.get("head_confidence_hedge")
+            if isinstance(blob, dict):
+                conf.load_state_dict({"name": "hedge", "algo": blob})
+                loaded = True
+            elif int(getattr(self, "global_rank", 0)) == 0:
+                print(
+                    "WARNING: checkpoint has no Hedge state; "
+                    "starting from uniform lambda=1/K. EMA confidence is not copied."
+                )
+        # A checkpoint saved before the probe marker existed still carries EMA
+        # confidence. Marker 0 is below warmup, so also accept the warmup boundary.
+        will_apply = loaded and (
+            conf.can_apply(self.last_probe_marker)
+            or conf.can_apply(conf.cfg.warmup_epochs)
+        )
+        if will_apply:
+            self._apply_conf_weights()
+        if conf.hedge_eta_mismatch and os.environ.get(
+            "SLURM_PROCID", os.environ.get("RANK", "0")
+        ) == "0":
+            print(
+                "WARNING: checkpoint Hedge eta differs from conf_hedge_eta; "
+                "restored log-weights, later updates use the current eta."
+            )
 
     def _supervised_total(self, losses: Dict[str, torch.Tensor], device) -> torch.Tensor:
         total_loss = torch.zeros(1, device=device, requires_grad=False)
@@ -473,6 +579,10 @@ class FlowMol(pl.LightningModule):
             }
             # Counts match across ranks, so the cross-rank mean is the mean over all molecules.
             self.log_dict(sampled_mols_metrics, sync_dist=world_size > 1)
+
+        if self._should_run_dedicated_probe(epoch_exact):
+            self.last_probe_marker = epoch_exact
+            self._run_dedicated_weight_probe(epoch_exact)
 
         # compute losses
         if self.seal_enabled and self.seal_type == 'dynamic':
@@ -825,78 +935,127 @@ class FlowMol(pl.LightningModule):
         self.log_dict(val_log_dict, batch_size=g.batch_size, sync_dist=True)
         self.log('val_total_loss', total_loss, prog_bar=True, batch_size=g.batch_size, on_step=True, sync_dist=True)
 
-        if (
-            self.seal_enabled
-            and self.seal_multihead
-            and self.head_conf is not None
-            and batch_idx == 0
-        ):
-            self._maybe_probe_confidence(g, node_batch_idx)
-
         return total_loss
 
-    @torch.no_grad()
-    def _maybe_probe_confidence(self, g: dgl.DGLGraph, node_batch_idx: torch.Tensor):
-        """Update per-head confidence from candidate ranking on this val batch."""
-        epoch = int(self.current_epoch)
-        conf = self.head_conf
-        if not (conf.should_measure(epoch) or conf.is_active(epoch)):
-            return
+    def _should_run_dedicated_probe(self, epoch_exact: float) -> bool:
+        conf = getattr(self, "head_conf", None)
+        if conf is None or not conf.cfg.enabled:
+            return False
+        if float(epoch_exact) < conf.cfg.warmup_epochs:
+            return False
+        return float(epoch_exact) - float(self.last_probe_marker) >= conf.cfg.probe_interval
 
+    @torch.no_grad()
+    def _ranking_counts_on_graph(self, g: dgl.DGLGraph) -> Tuple[torch.Tensor, torch.Tensor]:
+        node_batch_idx, _ = get_batch_idxs(g)
         x_gt = g.ndata['x_1_true']
         batch_num_nodes = g.batch_num_nodes()
         atom_types = g.ndata['a_1_true'] if self.fake_atoms else None
         pad_mask = fake_atom_mask(atom_types, self.fake_atoms)
         real_mask = None if pad_mask is None else ~pad_mask
         geom_index = self._seal_geom_index(g, node_batch_idx, batch_num_nodes, pad_mask)
-
-        stats = {}
-        if conf.should_measure(epoch):
-            was_training = self.loss_net.training
-            self.loss_net.eval()
-            x_hat, _ = self._vf_predict_x(g, eval_mode=True)
-            x_hat = x_hat.detach()
-
-            # Candidate set: pred, gold, and configured negatives.
-            candidates = [x_hat, x_gt]
-            if self.margin_neg_cfg.active:
-                def energy_fn(positions):
-                    e = self.loss_net(**self._loss_net_kwargs(g, positions, node_batch_idx))
-                    return multihead_pose_energy(e, self._pose_head_weights) if e.dim() == 2 else e
-                neg, _ = sample_margin_negatives(
-                    self.margin_neg_cfg, x_hat, x_gt, node_batch_idx, batch_num_nodes,
-                    fake_mask=pad_mask, energy_fn=energy_fn,
-                )
-                candidates.extend(neg[i] for i in range(neg.shape[0]))
-
-            energies, violations = [], []
-            for pose in candidates:
-                energies.append(self.loss_net(**self._loss_net_kwargs(g, pose, node_batch_idx)))
-                violations.append(multihead_raw_margins(
-                    pose, x_gt, node_batch_idx, batch_num_nodes, geom_index,
-                    self.seal_head_order, self.seal_dihedral_sin_threshold,
-                    node_mask=real_mask,
-                ))
-            self.loss_net.train(was_training)
-
-            e = torch.stack(energies, dim=1)     # (B, C, H)
-            v = torch.stack(violations, dim=1)   # (B, C, H)
-            correct, valid = ranking_accuracy(e, v, tie_tol=conf.cfg.tie_tol)
-            stats = conf.update_from_counts(correct, valid, epoch)
-
-        # Apply confidence weights only after warmup. Probe may still run earlier
-        # so the EMA is warm when is_active becomes true.
-        if conf.is_active(epoch):
-            self._pose_head_weights = list(conf.pose_weights(self.multihead_pose_prior))
-            self.multihead_loss_fn.head_loss_weights = tuple(
-                conf.loss_weights(self.multihead_loss_prior)
+        x_hat, _ = self._vf_predict_x(g, eval_mode=True)
+        x_hat = x_hat.detach()
+        candidates = [x_hat, x_gt]
+        if self.margin_neg_cfg.active:
+            def energy_fn(positions):
+                e = self.loss_net(**self._loss_net_kwargs(g, positions, node_batch_idx))
+                return multihead_pose_energy(e, self._pose_head_weights) if e.dim() == 2 else e
+            neg, _ = sample_margin_negatives(
+                self.margin_neg_cfg, x_hat, x_gt, node_batch_idx, batch_num_nodes,
+                fake_mask=pad_mask, energy_fn=energy_fn,
             )
-        log_dict = {f'conf_{k}': v for k, v in stats.items()}
+            candidates.extend(neg[i] for i in range(neg.shape[0]))
+        energies, violations = [], []
+        for pose in candidates:
+            energies.append(self.loss_net(**self._loss_net_kwargs(g, pose, node_batch_idx)))
+            violations.append(multihead_raw_margins(
+                pose, x_gt, node_batch_idx, batch_num_nodes, geom_index,
+                self.seal_head_order, self.seal_dihedral_sin_threshold,
+                node_mask=real_mask,
+            ))
+        e = torch.stack(energies, dim=1)
+        v = torch.stack(violations, dim=1)
+        return ranking_accuracy(e, v, tie_tol=self.head_conf.cfg.tie_tol)
+
+    @torch.no_grad()
+    def _run_dedicated_weight_probe(self, epoch_exact: float) -> None:
+        """Rank on a val shard. Checkpoint val settings are not used."""
+        conf = self.head_conf
+        if self._weight_probe_loader is None:
+            self._weight_probe_loader = self.trainer.datamodule.weight_probe_dataloader()
+        loader = self._weight_probe_loader
+        if loader is None:
+            return
+        device = self.device
+        n_heads = conf.n_heads
+        correct = torch.zeros(n_heads, device=device)
+        valid = torch.zeros(n_heads, device=device)
+        n_mols = torch.zeros((), device=device)
+        n_local_batches = 0
+        was_training = self.training
+        loss_was_training = self.loss_net.training
+        vf_was_training = self.vector_field.training
+        self.eval()
+        self.loss_net.eval()
+        try:
+            iterator = iter(loader)
+            for _ in range(int(conf.cfg.probe_max_batches)):
+                try:
+                    g = next(iterator)
+                except StopIteration:
+                    iterator = iter(loader)
+                    g = next(iterator)
+                g = g.to(device)
+                c, v = self._ranking_counts_on_graph(g)
+                correct = correct + c
+                valid = valid + v
+                n_mols = n_mols + float(g.batch_size)
+                n_local_batches += 1
+        finally:
+            self.train(was_training)
+            self.loss_net.train(loss_was_training)
+            self.vector_field.train(vf_was_training)
+
+        _dist_sum_(correct, valid, n_mols)
+        measured: List[float] = []
+        counts: List[float] = []
+        for k in range(n_heads):
+            n_valid = float(valid[k].item())
+            counts.append(n_valid)
+            measured.append(
+                float(correct[k].item()) / n_valid if n_valid > 0.0 else 0.5
+            )
+
+        log_dict = {
+            "conf_probe_epoch": float(epoch_exact),
+            "conf_probe_molecules": float(n_mols.item()),
+            "conf_probe_batches_local": float(n_local_batches),
+        }
+        reason = conf.observe(measured, counts, epoch_exact)
+        if reason is None and conf.can_apply(epoch_exact):
+            self._apply_conf_weights()
+        elif reason is not None and int(self.global_rank) == 0:
+            print(f"Weight probe skipped ({reason}); weights unchanged.")
+        log_dict.update(conf.metrics())
+
         for i, name in enumerate(self.seal_head_order):
-            log_dict[f'conf_pose_w_{name}'] = self._pose_head_weights[i]
-            log_dict[f'conf_loss_w_{name}'] = self.multihead_loss_fn.head_loss_weights[i]
-        self.log_dict(log_dict, batch_size=g.batch_size, sync_dist=True)
-    
+            log_dict[f"conf_c_{name}"] = measured[i]
+            log_dict[f"conf_pose_w_{name}"] = self._pose_head_weights[i]
+            log_dict[f"conf_loss_w_{name}"] = self.multihead_loss_fn.head_loss_weights[i]
+        self.log_dict(log_dict, batch_size=max(int(n_mols.item()), 1), sync_dist=True)
+
+    def _apply_conf_weights(self) -> None:
+        conf = self.head_conf
+        if conf.cfg.affects_pose:
+            self._pose_head_weights = [
+                float(w) for w in conf.pose_weights(self.multihead_pose_prior)
+            ]
+        if conf.cfg.affects_loss:
+            self.multihead_loss_fn.head_loss_weights = tuple(
+                float(w) for w in conf.loss_weights(self.multihead_loss_prior)
+            )
+
     def forward(self, g: dgl.DGLGraph):
         losses, _, _ = self._forward_pass(g)
         return losses

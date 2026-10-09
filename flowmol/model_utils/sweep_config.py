@@ -66,6 +66,11 @@ def register_hyperparameter_args(p: argparse.ArgumentParser) -> argparse.Argumen
     p.add_argument('--seal_ff_warmup_epochs', type=float, default=None)
     p.add_argument('--seal_ff_fail_rate_disable', type=float, default=None)
     p.add_argument('--seal_anneal', type=str, default=None, help='anneal energy weight, true or false')
+    p.add_argument('--seal_conf_weighting', type=str, default=None, help='ema | hedge')
+    p.add_argument('--seal_conf_hedge_eta', type=float, default=None, help='Hedge step size; ignored for ema')
+    p.add_argument('--seal_conf_probe_interval', type=float, default=None, help='epochs between weight probes')
+    p.add_argument('--seal_conf_probe_max_batches', type=int, default=None, help='val batches per rank per probe')
+    p.add_argument('--seal_conf_warmup_epochs', type=float, default=None, help='skip weight probes before this epoch_exact')
 
 
 
@@ -163,6 +168,11 @@ def merge_config_and_args(config: dict, args: argparse.Namespace) -> dict:
         'seal_ff_beta': 'ff_beta',
         'seal_ff_warmup_epochs': 'ff_warmup_epochs',
         'seal_ff_fail_rate_disable': 'ff_fail_rate_disable',
+        'seal_conf_weighting': 'conf_weighting',
+        'seal_conf_hedge_eta': 'conf_hedge_eta',
+        'seal_conf_probe_interval': 'conf_probe_interval',
+        'seal_conf_probe_max_batches': 'conf_probe_max_batches',
+        'seal_conf_warmup_epochs': 'conf_warmup_epochs',
     }
     if any(getattr(args, k, None) is not None for k in seal_arg_map) or getattr(args, 'seal_anneal', None) is not None:
         config['mol_fm'].setdefault('seal_config', {})
