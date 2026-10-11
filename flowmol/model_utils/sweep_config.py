@@ -60,6 +60,7 @@ def register_hyperparameter_args(p: argparse.ArgumentParser) -> argparse.Argumen
     p.add_argument('--seal_margin_delta_mode', type=str, default=None, help='rmse | ff | rmse_ff')
     p.add_argument('--seal_margin_alpha', type=float, default=None)
     p.add_argument('--seal_train_mode', type=str, default=None, help='margin | regression')
+    p.add_argument('--seal_loss_head_mode', type=str, default=None, help='scalar (default) | multihead')
     p.add_argument('--seal_margin_base_mode', type=str, default=None, help='hinge | cali (margin only)')
     p.add_argument('--seal_margin_cali_beta', type=float, default=None)
     p.add_argument('--seal_ff_beta', type=float, default=None)
@@ -71,6 +72,22 @@ def register_hyperparameter_args(p: argparse.ArgumentParser) -> argparse.Argumen
     p.add_argument('--seal_conf_probe_interval', type=float, default=None, help='epochs between weight probes')
     p.add_argument('--seal_conf_probe_max_batches', type=int, default=None, help='val batches per rank per probe')
     p.add_argument('--seal_conf_warmup_epochs', type=float, default=None, help='skip weight probes before this epoch_exact')
+    p.add_argument(
+        '--seal_trunk_mode', type=str, default=None,
+        help='denoiser multihead trunk: shared (default) | independent | branched',
+    )
+    p.add_argument(
+        '--seal_branch_depth', type=int, default=None,
+        help='branched trunk: per-head GVP layers. Shared layers = n_layers - this. Default 2.',
+    )
+    p.add_argument(
+        '--seal_branch_scalar_size', type=int, default=None,
+        help='branched trunk: per-head scalar width. Vector channels stay at the trunk width. Default 64.',
+    )
+    p.add_argument(
+        '--seal_multihead_scale_mode', type=str, default=None,
+        help='multihead target divisor s_k: running_mean (default) | fixed (multihead_margin_scales)',
+    )
 
 
 
@@ -163,6 +180,7 @@ def merge_config_and_args(config: dict, args: argparse.Namespace) -> dict:
         'seal_margin_delta_mode': 'margin_delta_mode',
         'seal_margin_alpha': 'margin_alpha',
         'seal_train_mode': 'train_mode',
+        'seal_loss_head_mode': 'loss_head_mode',
         'seal_margin_base_mode': 'margin_base_mode',
         'seal_margin_cali_beta': 'margin_cali_beta',
         'seal_ff_beta': 'ff_beta',
@@ -173,6 +191,10 @@ def merge_config_and_args(config: dict, args: argparse.Namespace) -> dict:
         'seal_conf_probe_interval': 'conf_probe_interval',
         'seal_conf_probe_max_batches': 'conf_probe_max_batches',
         'seal_conf_warmup_epochs': 'conf_warmup_epochs',
+        'seal_trunk_mode': 'trunk_mode',
+        'seal_branch_depth': 'branch_depth',
+        'seal_branch_scalar_size': 'branch_scalar_size',
+        'seal_multihead_scale_mode': 'multihead_scale_mode',
     }
     if any(getattr(args, k, None) is not None for k in seal_arg_map) or getattr(args, 'seal_anneal', None) is not None:
         config['mol_fm'].setdefault('seal_config', {})
