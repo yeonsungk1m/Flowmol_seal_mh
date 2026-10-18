@@ -69,3 +69,28 @@ class MoleculeDataModule(pl.LightningDataModule):
                                 **batch_kwargs)
 
         return dataloader
+
+    def weight_probe_dataloader(self):
+        """Val molecules for head-weight ranking. Not a Lightning val loader.
+
+        ``limit_val_batches`` does not apply here. Each rank gets a shard of
+        the same val split used for checkpoint loss, then the caller stops
+        after ``conf_probe_max_batches``.
+        """
+        if self.max_num_edges is not None:
+            batch_kwargs = {
+                'batch_sampler': AdaptiveEdgeSampler(
+                    self.val_dataset, self.max_num_edges, distributed=self.distributed,
+                ),
+            }
+        else:
+            batch_kwargs = {
+                'batch_size': self.batch_size * 2,
+                'shuffle': True,
+            }
+        return DataLoader(
+            self.val_dataset,
+            collate_fn=dgl.batch,
+            num_workers=0,
+            **batch_kwargs,
+        )

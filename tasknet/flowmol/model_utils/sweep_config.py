@@ -1,30 +1,6 @@
 import argparse
 from distutils.util import strtobool
 
-# --seal_* flag -> (seal_config group or None for top level, key, cast)
-SEAL_ARG_MAP = {
-    'seal_type': (None, 'type', None),
-    'seal_head_mode': (None, 'head_mode', None),
-    'seal_energy_weight': (None, 'energy_weight', None),
-    'seal_lr_loss': (None, 'lr_loss', None),
-    'seal_anneal': (None, 'anneal', 'bool'),
-    'seal_backbone': ('lossnet', 'backbone', None),
-    'seal_condition_on_input': ('lossnet', 'condition_on_input', 'bool'),
-    'seal_candidate_categories': ('lossnet', 'candidate_categories', None),
-    'seal_margin_ratio': ('margin', 'ratio', None),
-    'seal_margin_delta_mode': ('margin', 'delta_mode', None),
-    'seal_margin_alpha': ('margin', 'alpha', None),
-    'seal_train_mode': ('margin', 'train_mode', None),
-    'seal_margin_base_mode': ('margin', 'base_mode', None),
-    'seal_margin_cali_beta': ('margin', 'cali_beta', None),
-    'seal_ff_beta': ('margin', 'ff_beta', None),
-    'seal_ff_warmup_epochs': ('margin', 'ff_warmup_epochs', None),
-    'seal_ff_fail_rate_disable': ('margin', 'ff_fail_rate_disable', None),
-    'seal_negative_modes': ('negative', 'modes', None),
-    'seal_confidence_mode': ('confidence', 'mode', None),
-}
-
-
 def register_hyperparameter_args(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
     """Register hyperparameter arguments for the model."""
 
@@ -73,26 +49,45 @@ def register_hyperparameter_args(p: argparse.ArgumentParser) -> argparse.Argumen
     # mol-fm configs
     p.add_argument('--time_scaled_loss', type=str, default=None, help='whether to scale loss by time, true or false')
 
-    # SEAL loss-net; each flag overrides one mol_fm.seal_config entry (see SEAL_ARG_MAP)
-    p.add_argument('--seal_type', type=str, default=None, help='baseline | static | dynamic')
-    p.add_argument('--seal_head_mode', type=str, default=None, help='single | multi')
-    p.add_argument('--seal_backbone', type=str, default=None, help='linear | gvpgnn | graphormer')
-    p.add_argument('--seal_condition_on_input', type=str, default=None, help='condition the loss-net on the noisy state, true or false')
-    p.add_argument('--seal_candidate_categories', type=str, default=None, help='pred | gold')
+    # SEAL loss-net
+    p.add_argument('--seal_type', type=str, default=None, help='baseline | dynamic | static')
+    p.add_argument('--seal_architecture', type=str, default=None, help='linear | graphormer | gvpgnn | megalodon')
+    p.add_argument('--seal_input_mode', type=str, default=None, help='coords_only | coords_plus_gt_ace')
+    p.add_argument('--seal_topology', type=str, default=None, help='complete | bonds_only')
     p.add_argument('--seal_energy_weight', type=float, default=None)
     p.add_argument('--seal_lr_loss', type=float, default=None)
-    p.add_argument('--seal_anneal', type=str, default=None, help='anneal energy weight, true or false')
     p.add_argument('--seal_margin_ratio', type=float, default=None)
     p.add_argument('--seal_margin_delta_mode', type=str, default=None, help='rmse | ff | rmse_ff')
     p.add_argument('--seal_margin_alpha', type=float, default=None)
     p.add_argument('--seal_train_mode', type=str, default=None, help='margin | regression')
+    p.add_argument('--seal_loss_head_mode', type=str, default=None, help='scalar (default) | multihead')
     p.add_argument('--seal_margin_base_mode', type=str, default=None, help='hinge | cali (margin only)')
     p.add_argument('--seal_margin_cali_beta', type=float, default=None)
     p.add_argument('--seal_ff_beta', type=float, default=None)
     p.add_argument('--seal_ff_warmup_epochs', type=float, default=None)
     p.add_argument('--seal_ff_fail_rate_disable', type=float, default=None)
-    p.add_argument('--seal_negative_modes', type=str, default=None, help='e.g. interpolation:4,langevin:4; none disables')
-    p.add_argument('--seal_confidence_mode', type=str, default=None, help='off | pose | loss | both (multi only)')
+    p.add_argument('--seal_anneal', type=str, default=None, help='anneal energy weight, true or false')
+    p.add_argument('--seal_conf_weighting', type=str, default=None, help='ema | hedge')
+    p.add_argument('--seal_conf_hedge_eta', type=float, default=None, help='Hedge step size; ignored for ema')
+    p.add_argument('--seal_conf_probe_interval', type=float, default=None, help='epochs between weight probes')
+    p.add_argument('--seal_conf_probe_max_batches', type=int, default=None, help='val batches per rank per probe')
+    p.add_argument('--seal_conf_warmup_epochs', type=float, default=None, help='skip weight probes before this epoch_exact')
+    p.add_argument(
+        '--seal_trunk_mode', type=str, default=None,
+        help='gvpgnn multihead trunk: shared (default) | independent | branched',
+    )
+    p.add_argument(
+        '--seal_branch_depth', type=int, default=None,
+        help='branched trunk: per-head GVP layers. Shared layers = n_layers - this. Default 2.',
+    )
+    p.add_argument(
+        '--seal_branch_scalar_size', type=int, default=None,
+        help='branched trunk: per-head scalar width. Vector channels stay at the trunk width. Default 64.',
+    )
+    p.add_argument(
+        '--seal_multihead_scale_mode', type=str, default=None,
+        help='multihead target divisor s_k: running_mean (default) | fixed (multihead_margin_scales)',
+    )
 
 
 
@@ -174,14 +169,41 @@ def merge_config_and_args(config: dict, args: argparse.Namespace) -> dict:
     if args.time_scaled_loss is not None:
         config['mol_fm']['time_scaled_loss'] = strtobool(args.time_scaled_loss)
 
-    seal_config = config['mol_fm'].get('seal_config') or {}
-    for arg_name, (group, key, cast) in SEAL_ARG_MAP.items():
+    seal_arg_map = {
+        'seal_type': 'type',
+        'seal_architecture': 'architecture',
+        'seal_input_mode': 'input_mode',
+        'seal_topology': 'topology',
+        'seal_energy_weight': 'energy_weight',
+        'seal_lr_loss': 'lr_loss',
+        'seal_margin_ratio': 'margin_ratio',
+        'seal_margin_delta_mode': 'margin_delta_mode',
+        'seal_margin_alpha': 'margin_alpha',
+        'seal_train_mode': 'train_mode',
+        'seal_loss_head_mode': 'loss_head_mode',
+        'seal_margin_base_mode': 'margin_base_mode',
+        'seal_margin_cali_beta': 'margin_cali_beta',
+        'seal_ff_beta': 'ff_beta',
+        'seal_ff_warmup_epochs': 'ff_warmup_epochs',
+        'seal_ff_fail_rate_disable': 'ff_fail_rate_disable',
+        'seal_conf_weighting': 'conf_weighting',
+        'seal_conf_hedge_eta': 'conf_hedge_eta',
+        'seal_conf_probe_interval': 'conf_probe_interval',
+        'seal_conf_probe_max_batches': 'conf_probe_max_batches',
+        'seal_conf_warmup_epochs': 'conf_warmup_epochs',
+        'seal_trunk_mode': 'trunk_mode',
+        'seal_branch_depth': 'branch_depth',
+        'seal_branch_scalar_size': 'branch_scalar_size',
+        'seal_multihead_scale_mode': 'multihead_scale_mode',
+    }
+    if any(getattr(args, k, None) is not None for k in seal_arg_map) or getattr(args, 'seal_anneal', None) is not None:
+        config['mol_fm'].setdefault('seal_config', {})
+    for arg_name, cfg_key in seal_arg_map.items():
         val = getattr(args, arg_name, None)
-        if val is None:
-            continue
-        target = seal_config if group is None else seal_config.setdefault(group, {})
-        target[key] = strtobool(val) if cast == 'bool' else val
-        config['mol_fm']['seal_config'] = seal_config
+        if val is not None:
+            config['mol_fm']['seal_config'][cfg_key] = val
+    if getattr(args, 'seal_anneal', None) is not None:
+        config['mol_fm']['seal_config']['anneal'] = strtobool(args.seal_anneal)
 
     return config
     

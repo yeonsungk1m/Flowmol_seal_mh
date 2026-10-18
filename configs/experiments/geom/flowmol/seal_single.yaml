@@ -1,0 +1,4 @@
+# GEOM-Drugs | FlowMol3 | SEAL-3DS single constraint (RMSD)
+includes: [data/geom, tasknet/flowmol, lossnet/seal_single]
+wandb:
+  name: geom_flowmol_seal_single

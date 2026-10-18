@@ -1,0 +1,4 @@
+# QM9 | Megalodon-quick | SEAL-3DS multiple constraints merged into one target
+includes: [data/qm9, tasknet/mega_quick, lossnet/seal_multi]
+wandb:
+  name: qm9_mega_quick_seal_multi

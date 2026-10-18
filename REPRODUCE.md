@@ -68,10 +68,7 @@ Important defaults used in SEAL runs:
 
 - **Trainer**: 4 GPUs, DDP (`ddp_find_unused_parameters_true`), `batch_size=12`, `max_epochs=20`
 - **Dataset**: `geom_full_kekulized`, CTMC parameterization
-- **SEAL** (`mol_fm.seal_config`): `type` (baseline / static / dynamic), `head_mode` (single / multi) and the
-  `lossnet` / `margin` / `negative` / `confidence` groups. [`configs/qm9/seal.yml`](configs/qm9/seal.yml) and
-  [`configs/qm9/seal-mh.yml`](configs/qm9/seal-mh.yml) list every key; `--seal_*` flags override single entries.
-  `val_total_loss` (the checkpoint monitor) is the flow loss plus the weighted loss-net energy.
+- **SEAL** (`mol_fm.seal_config`): `architecture=gvpgnn`, `input_mode=coords_plus_gt_ace`, `energy_weight=1e-3`, `lr_loss=1e-4`, margin RMSE, etc.
 - **Seed**: `42` (scripts)
 
 W&B: leave `entity` empty in YAML (uses logged-in account). Override with env vars:
@@ -97,29 +94,10 @@ CUDA_VISIBLE_DEVICES=0,1,2,3 bash slurm/train_baseline_4gpu.sh
 
 ```bash
 CUDA_VISIBLE_DEVICES=0,1,2,3 bash slurm/train_dynamic_4gpu.sh
-# BACKBONE=gvpgnn HEAD_MODE=multi ENERGY_WEIGHT=1e-3 bash slurm/train_dynamic_4gpu.sh
+# ARCH=gvpgnn INPUT_MODE=coords_plus_gt_ace ENERGY_WEIGHT=1e-3 bash slurm/train_dynamic_4gpu.sh
 ```
 
 Checkpoints land under `runs/runs_fm3/<run_name>_<wandb_id>/` (gitignored).
-
-QM9 (Slurm): create `logs/`, build `data/flowmol_qm9` once with `sbatch slurm/qm9/prepare_data.sh`
-(`VALENCIES_ONLY=1` adds just the valency table to an existing directory), then submit from the repo root. Each job trains, then scores the val-best checkpoint with
-`evaluation/evaluate_paper.py` (needs `stats/`, not in git); outputs go to `outputs/<job_id>/`.
-Validation runs at the end of each epoch; its means are printed to `logs/<job_id>_out.log` and
-appended to `outputs/<job_id>/<run>/val_metrics.csv`; the epoch that improves `val_total_loss` is marked
-(`<- best` in the log, `best=1` in the CSV) and saved as `checkpoints/best.ckpt` next to `last.ckpt`.
-After validation, `mols_to_sample` molecules are generated every `sample_interval` epochs; their validity /
-stability / PoseBusters summary is printed as `[sample]` and saved to `<run>/sample_metrics.csv`.
-The progress bar shows the total / FM / energy loss.
-One GPU trains without DDP. If a job looks stuck, `scancel --signal=USR2 <job_id>` dumps every
-thread's stack to `logs/<job_id>_error.log` without stopping it.
-
-```bash
-sbatch slurm/qm9/baseline.sh
-sbatch slurm/qm9/seal.sh --seal_backbone gvpgnn          # extra args go to train.py
-sbatch --gres=gpu:4 --ntasks-per-node=4 slurm/qm9/seal_mh.sh   # 4-GPU DDP
-sbatch slurm/qm9/evaluate.sh <train_job_id> ...           # re-evaluate finished jobs
-```
 
 ## 5. Evaluation
 
@@ -142,13 +120,10 @@ python evaluation/test.py --model_dir=runs/runs_fm3/<your_run> --use_best \
 
 | Path | Role |
 |------|------|
-| `lossnet/lossnet.py` | Loss-net = shared features → backbone → one MLP per head |
-| `lossnet/{linear,gvpgnn,graphormer}.py` | Loss-net backbones |
-| `lossnet/features.py` | Early-fusion inputs (noisy state, t, candidate) |
-| `lossnet/loss.py`, `lossnet/head_confidence.py` | Loss-net objectives, multi-head confidence weights |
-| `lossnet/margin/`, `lossnet/negative/` | Margin Δ definitions, negative samplers |
 | `tasknet/flowmol/models/flowmol.py` | SEAL training hooks |
+| `lossnet/` | Loss-net architectures, losses, margins, negatives (see `lossnet/README.md`) |
 | `train.py` / `evaluation/test.py` | CLI for SEAL flags & eval |
+| `slurm/qm9/` | QM9 experiments (`submit_all.sh` -> `train.sh` -> `evaluate.sh`) |
 | `setup/common_env.sh` | Shared conda/wandb helpers |
 
 ## Hardware note

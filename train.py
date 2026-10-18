@@ -5,91 +5,97 @@ import dgl
 from torch.utils.data import DataLoader
 import pytorch_lightning as pl
 from pytorch_lightning.callbacks import LearningRateMonitor, TQDMProgressBar
-from pytorch_lightning.callbacks.progress.tqdm_progress import Tqdm, convert_inf
 from pytorch_lightning import seed_everything
 from pytorch_lightning.loggers import WandbLogger
+from pytorch_lightning.callbacks.progress.tqdm_progress import Tqdm
 from pytorch_lightning.utilities import rank_zero_only
 import wandb
 import dgl
 import sys
 import os
-import logging
-import faulthandler
-import signal
-
-# A run that looks stuck: `scancel --signal=USR2 <jobid>` prints every thread's stack to
-# stderr and keeps running. (Lightning keeps SIGUSR1 for Slurm requeueing.)
-faulthandler.register(signal.SIGUSR2, all_threads=True)
+import pandas as pd
+from tqdm import tqdm
 
 # Match pose_estimation_experiment: avoid wandb 0.16.x METADATA crash
 os.environ.setdefault('WANDB__SAVE_REQUIREMENTS', 'false')
-# Lightning checkpoints store pathlib.PosixPath (and other non-tensor objects).
-# Torch 2.6+ defaults torch.load to weights_only=True, which refuses them.
-# These files are written by this script, so load them the old way.
-os.environ.setdefault('TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD', '1')
-
-
-class _HideLightningNotices(logging.Filter):
-    """Drop Lightning's tensor-core precision hint and per-rank device line from the logs.
-    Float32 matmul precision stays at PyTorch's default."""
-    def filter(self, record):
-        return not record.getMessage().startswith(("You are using a CUDA device", "LOCAL_RANK:"))
-
-
-# rank_zero_info goes through whichever rank_zero logger was imported last; cover both.
-for _logger in ('pytorch_lightning.utilities.rank_zero', 'lightning_fabric.utilities.rank_zero',
-                'pytorch_lightning.accelerators.cuda'):
-    logging.getLogger(_logger).addFilter(_HideLightningNotices())
-
-class LossProgressBar(TQDMProgressBar):
-    """Train bar shows only total / FM / energy loss; validation and sampling results are
-    printed by FlowMol (after the validation bar closes) instead of being put on the bar.
-
-    Slurm logs are files, so every redraw is appended rather than overwritten. The overrides
-    below drop Lightning's redundant redraws: the validation bar keeps one final line, the
-    train bar is not redrawn after validation, and a new epoch starts with an empty postfix.
-    """
-
-    SHOWN = {'train_total_loss': 'total', 'train_fm_loss': 'fm', 'train_energy_loss': 'energy'}
-
-    def get_metrics(self, trainer, pl_module):
-        metrics = super().get_metrics(trainer, pl_module)  # also drops v_num by omission
-        return {name: metrics[key] for key, name in self.SHOWN.items() if key in metrics}
-
-    def init_validation_tqdm(self):
-        # Lightning nests this bar below the train bar (position 1), which writes cursor-up
-        # codes ("\x1b[A") into Slurm log files. Draw it on the train bar's line instead.
-        return Tqdm(
-            desc=self.validation_description,
-            position=2 * self.process_position,
-            disable=self.is_disabled,
-            leave=True,
-            dynamic_ncols=True,
-            file=sys.stdout,
-            bar_format=self.BAR_FORMAT,
-        )
-
-    def on_train_epoch_start(self, trainer, *_):
-        self.train_progress_bar.set_description(f"Epoch {trainer.current_epoch}", refresh=False)
-        self.train_progress_bar.set_postfix({}, refresh=False)
-        self.train_progress_bar.reset(convert_inf(self.total_train_batches))
-        self.train_progress_bar.initial = 0
-
-    def on_train_epoch_end(self, trainer, pl_module):
-        if not self.train_progress_bar.disable:
-            self.train_progress_bar.set_postfix(self.get_metrics(trainer, pl_module), refresh=False)
-
-    def on_validation_end(self, trainer, pl_module):
-        self.val_progress_bar.close()
-        self.reset_dataloader_idx_tracker()
-
+# torch.load defaults to weights_only=False once flowmol is imported (tasknet/flowmol/__init__.py).
 
 # from models.ligand_edm import LigandEquivariantDiffusion
 from flowmol.models.flowmol import FlowMol
 from flowmol.data_processing.data_module import MoleculeDataModule
 from flowmol.model_utils.sweep_config import merge_config_and_args, register_hyperparameter_args
-from flowmol.model_utils.load import read_config_file, model_from_config, data_module_from_config
+from flowmol.model_utils.load import read_config_file, model_from_config, data_module_from_config, apply_overrides, tasknet_name, config_pieces
 from flowmol.utils.ema import ExponentialMovingAverage
+
+class TrainOnlyProgressBar(TQDMProgressBar):
+    """One bar only: the nested validation bar leaves cursor-up codes ([A) in Slurm logs."""
+
+    def init_validation_tqdm(self):
+        return Tqdm(disable=True)
+
+    def get_metrics(self, trainer, pl_module):
+        metrics = super().get_metrics(trainer, pl_module)
+        metrics.pop('v_num', None)
+        return metrics
+
+
+class ValMetricsCSV(pl.Callback):
+    """After each validation: one row per epoch in val_metrics.csv (val losses + sampled-molecule
+    metrics) and one summary line in the log. ``is_best`` marks the validation saved as best.ckpt.
+    On --resume the existing file is kept and new rows are appended."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.rows = []
+        self.best_value = None
+        self.best_step = None
+        if self.path.exists():
+            self.rows = pd.read_csv(self.path).drop(columns='is_best', errors='ignore').to_dict('records')
+
+    def _is_better(self, value, ckpt) -> bool:
+        return self.best_value is None or (value < self.best_value if ckpt.mode == 'min' else value > self.best_value)
+
+    def on_train_start(self, trainer, pl_module):
+        # The checkpoint is restored by now. Rows logged after it (the job was killed before the next
+        # save) are run again from here, so drop them; then rebuild the best value from what is left.
+        if not trainer.is_global_zero or not self.rows:
+            return
+        # Rows without a step (files written before the column existed) are kept.
+        self.rows = [r for r in self.rows if not (pd.notna(r.get('step')) and r['step'] > trainer.global_step)]
+        ckpt = trainer.checkpoint_callback
+        for r in self.rows:
+            value = r.get(ckpt.monitor) if ckpt is not None else None
+            if pd.notna(value) and self._is_better(value, ckpt):
+                self.best_value, self.best_step = value, r.get('step')
+
+    def on_validation_end(self, trainer, pl_module):
+        # Epoch-level values are final only here, after on_validation_epoch_end.
+        if trainer.sanity_checking or not trainer.is_global_zero:
+            return
+        sample_keys = set(getattr(pl_module, 'sample_metric_keys', []))
+        row = {'epoch': trainer.current_epoch, 'step': trainer.global_step}
+        for k, v in trainer.callback_metrics.items():
+            if k.endswith(('_step', '_epoch')):
+                continue
+            if k.startswith('val_') or k.endswith('_val_loss') or k in sample_keys:
+                row[k] = float(v)
+        # ModelCheckpoint runs after this callback, so apply its rule here: same monitor and mode,
+        # strict improvement, first value counts.
+        ckpt = trainer.checkpoint_callback
+        value = row.get(ckpt.monitor) if ckpt is not None else None
+        if value is not None and self._is_better(value, ckpt):
+            self.best_value, self.best_step = value, row['step']
+        self.rows.append(row)
+        df = pd.DataFrame(self.rows)
+        df.insert(2, 'is_best', df['step'] == self.best_step)
+        df.to_csv(self.path, index=False)
+
+        summary = [f"val_fm={row['val_total_loss']:.4f}"] if 'val_total_loss' in row else []
+        for k in ('frac_valid_mols', 'pb_valid'):
+            if k in row:
+                summary.append(f'{k}={row[k]:.3f}')
+        tqdm.write(f"[epoch {row['epoch']}] " + ' '.join(summary))
+
 
 def parse_args():
     p = argparse.ArgumentParser(description='Training Script')
@@ -101,7 +107,8 @@ def parse_args():
     p.add_argument('--debug', action='store_true')
 
     p.add_argument('--seed', type=int, default=None)
-    p.add_argument('--output_dir', type=Path, default=None, help='override training.output_dir; the run directory is created inside it')
+    p.add_argument('--set', nargs='*', action='extend', default=[], metavar='KEY=VALUE',
+                   help='override any config value, e.g. --set mol_fm.seal_config.conf_hedge_eta=30 training.trainer_args.max_epochs=50')
 
     # create command line arguments for model hyperparameters
     register_hyperparameter_args(p)
@@ -146,8 +153,14 @@ if __name__ == "__main__":
 
     # merge the config file with the command line arguments
     config = merge_config_and_args(config, args)
-    if args.output_dir is not None:
-        config['training']['output_dir'] = str(args.output_dir)
+    config = apply_overrides(config, args.set)
+
+    # Fake atoms and geometry distortion are FlowMol-only; other task-nets must not see them.
+    if tasknet_name(config) != 'flowmol':
+        for key in ('fake_atom_p', 'distort_p'):
+            if config['mol_fm'].get(key, 0.0):
+                print(f"tasknet={tasknet_name(config)}: ignoring mol_fm.{key}={config['mol_fm'][key]} (FlowMol only)")
+            config['mol_fm'][key] = 0.0
     
     # get wandb logger config
     wandb_config = config['wandb']
@@ -174,7 +187,7 @@ if __name__ == "__main__":
 
     # if we are not resuming a run, generate a run_id
     if args.resume is None:
-        run_id = wandb.util.generate_id()
+        run_id = wandb.sdk.lib.runid.generate_id()  # wandb.util.generate_id was removed in newer wandb
         wandb_config['id'] = run_id
     else:
         # we are resuming a run, so get the run_id from the resume file
@@ -201,11 +214,21 @@ if __name__ == "__main__":
         config['resume'] = {}
         config['resume']['run_id'] = run_id
         config['wandb']['name'] = wandb_logger.experiment.name
-        run_dir = output_dir / f'{wandb_logger.experiment.name}_{run_id}'
+        # Under Slurm, one folder per job: outputs/{jobid}/
+        run_dir = output_dir / os.environ.get('SLURM_JOB_ID', f'{wandb_logger.experiment.name}_{run_id}')
         run_dir.mkdir(parents=True, exist_ok=True)
         print('Results are being written to: ', run_dir)
         with open(run_dir / 'config.yaml', 'w') as f:
+            # First line: what this run is (experiment file + command-line overrides).
+            source = args.config if args.config is not None else args.resume
+            f.write(f"# tasknet={tasknet_name(config)} | experiment={source} | overrides={' '.join(args.set) or 'none'}\n")
             yaml.dump(config, f)
+        # The pieces it was built from, one file each: configs/{experiment,data,tasknet,lossnet}.yaml
+        if args.config is not None:
+            (run_dir / 'configs').mkdir(exist_ok=True)
+            for name, piece in config_pieces(args.config).items():
+                with open(run_dir / 'configs' / f'{name}.yaml', 'w') as f:
+                    yaml.dump(piece, f, sort_keys=False)
 
     # create ModelCheckpoint callback
     if rank_zero_only.rank == 0:
@@ -222,10 +245,6 @@ if __name__ == "__main__":
     # create model
     model: FlowMol = model_from_config(config, seed_ckpt=args.seed_model)
 
-    # per-epoch validation means, appended by FlowMol.on_validation_epoch_end
-    if rank_zero_only.rank == 0:
-        model.val_metrics_file = run_dir / 'val_metrics.csv'
-
     # get pl trainer config
     trainer_config = config['training']['trainer_args']
 
@@ -238,30 +257,22 @@ if __name__ == "__main__":
         trainer_config['limit_train_batches'] = 100
 
     trainer_config['use_distributed_sampler'] = True
-
-    # One GPU on one node: no DDP. flowmol3.yml asks for DDP, but a single process gains nothing
-    # from it and NCCL setup has stalled jobs on some nodes.
-    single_device = trainer_config.get('devices', 1) in (1, '1') and trainer_config.get('num_nodes', 1) in (1, '1')
-    if single_device and str(trainer_config.get('strategy', 'auto')).startswith('ddp'):
-        trainer_config['strategy'] = 'auto'
-
-    # SEAL validation takes gradients w.r.t. coordinates (Langevin negatives, confidence probe),
-    # which inference_mode forbids even under torch.enable_grad().
-    seal_type = (config['mol_fm'].get('seal_config') or {}).get('type', 'baseline')
-    if seal_type != 'baseline':
-        trainer_config.setdefault('inference_mode', False)
-
+        
     # set refresh rate for progress bar via TQDMProgressBar callback
     if args.debug:
         refresh_rate = 1
     else:
         refresh_rate = 20
-    pbar_callback = LossProgressBar(refresh_rate=refresh_rate)
+    pbar_callback = TrainOnlyProgressBar(refresh_rate=refresh_rate)
 
     callbacks = [checkpoint_callback, pbar_callback]
     if 'ema_decay' in config['training'] and config['training']['ema_decay'] > 0:
         ema = ExponentialMovingAverage(decay=config['training']['ema_decay'])
         callbacks.append(ema)
+
+    # outputs/{jobid}/val_metrics.csv: one row per epoch (val losses + sampled-molecule metrics)
+    if rank_zero_only.rank == 0:
+        callbacks.append(ValMetricsCSV(run_dir / 'val_metrics.csv'))
 
     trainer = pl.Trainer(logger=wandb_logger, **trainer_config, callbacks=callbacks)
     

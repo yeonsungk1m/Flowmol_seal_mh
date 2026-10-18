@@ -1,10 +1,13 @@
-"""Negative candidates for the SEAL loss-net.
+"""Gold-anchor negatives for the SEAL loss net.
 
-Only coordinates move; topology and categories stay those of the candidate the
-negatives are built from. Packed coordinates (N_atoms, 3); every sampler returns
-(K, N, 3).
+Packed coordinates (N_atoms, 3). Topology stays on the graph; only positions move.
+Negative Δ is molecule RMSE (no MMFF). Comparison is gold_anchor:
 
-``negative.modes`` is a comma-separated list, e.g.
+  hinge: relu(margin_ratio * α * RMSE(gt, neg) - E(neg) + E(gt))
+  cali:  hinge + cali_beta * relu(E(neg) - E(gt) - margin_ratio * α * RMSE)
+  regression: E(gt)^2 + (E(neg) - α * RMSE(gt, neg))^2
+
+``seal.margin_negative_modes`` is a comma-separated list, e.g.
 ``interpolation:4,noise:2,topk:4,langevin:4``. Empty or ``none`` disables this.
 """
 
@@ -16,6 +19,7 @@ from typing import Callable, List, Optional, Tuple
 import torch
 
 from lossnet.margin.rmse import molecule_rmse
+
 
 NEGATIVE_MODE_ALIASES = {
     "interp": "interpolation",
@@ -31,17 +35,16 @@ NEGATIVE_MODE_ALIASES = {
     "langevin": "langevin",
 }
 
-
 @dataclass(frozen=True)
-class NegativeModeSpec:
+class MarginNegativeModeSpec:
     mode: str
     k: Optional[int] = None
 
 
 @dataclass(frozen=True)
-class NegativeConfig:
-    specs: Tuple[NegativeModeSpec, ...]
-    margin_ratio: float = 1.0
+class MarginNegativeConfig:
+    specs: Tuple[MarginNegativeModeSpec, ...]
+    neg_margin_ratio: float = 1.0
     noise_std: float = 0.1
     topk_atoms: int = 2
     topk_std: float = 0.1
@@ -57,38 +60,42 @@ class NegativeConfig:
     def active(self) -> bool:
         return len(self.specs) > 0
 
-    def resolved_k(self, spec: NegativeModeSpec) -> int:
+    def resolved_k(self, spec: MarginNegativeModeSpec) -> int:
         return int(spec.k) if spec.k is not None else int(self.default_k)
 
     def summary(self) -> str:
         parts = [f"{spec.mode}×{self.resolved_k(spec)}" for spec in self.specs]
-        return "[SEAL] negative modes: " + " + ".join(parts)
+        return "[SEAL margin] negative modes: " + " + ".join(parts)
 
     @classmethod
-    def from_config(cls, cfg: Optional[dict], default_margin_ratio: float = 1.0) -> "NegativeConfig":
-        """Build from the ``seal_config.negative`` group."""
-        cfg = dict(cfg or {})
+    def from_seal_dict(cls, cfg: dict) -> "MarginNegativeConfig":
+        modes = parse_margin_negative_modes(cfg.get("margin_negative_modes", ""))
+        ratio = cfg.get("margin_neg_margin_ratio", cfg.get("margin_ratio", 1.0))
         return cls(
-            specs=parse_negative_modes(cfg.get("modes", "")),
-            margin_ratio=float(cfg.get("margin_ratio", default_margin_ratio)),
-            noise_std=float(cfg.get("noise_std", 0.1)),
-            topk_atoms=int(cfg.get("topk_atoms", 2)),
-            topk_std=float(cfg.get("topk_std", 0.1)),
-            default_k=int(cfg.get("k", 4)),
-            langevin_eps=float(cfg.get("langevin_eps", 0.1)),
-            langevin_add_noise=bool(cfg.get("langevin_add_noise", False)),
-            langevin_filter=int(cfg.get("langevin_filter", 0)),
-            langevin_line_search=bool(cfg.get("langevin_line_search", True)),
-            langevin_line_search_max_tries=int(cfg.get("langevin_line_search_max_tries", 8)),
-            langevin_line_search_shrink=float(cfg.get("langevin_line_search_shrink", 0.5)),
+            specs=modes,
+            neg_margin_ratio=float(ratio),
+            noise_std=float(cfg.get("margin_noise_std", 0.1)),
+            topk_atoms=int(cfg.get("margin_topk_atoms", 2)),
+            topk_std=float(cfg.get("margin_topk_std", 0.1)),
+            default_k=int(cfg.get("margin_negative_k", 4)),
+            langevin_eps=float(cfg.get("margin_langevin_eps", 0.1)),
+            langevin_add_noise=bool(cfg.get("margin_langevin_add_noise", False)),
+            langevin_filter=int(cfg.get("margin_langevin_filter", 0)),
+            langevin_line_search=bool(cfg.get("margin_langevin_line_search", True)),
+            langevin_line_search_max_tries=int(
+                cfg.get("margin_langevin_line_search_max_tries", 8)
+            ),
+            langevin_line_search_shrink=float(
+                cfg.get("margin_langevin_line_search_shrink", 0.5)
+            ),
         )
 
 
-def parse_negative_modes(modes_str: Optional[str]) -> Tuple[NegativeModeSpec, ...]:
+def parse_margin_negative_modes(modes_str: Optional[str]) -> Tuple[MarginNegativeModeSpec, ...]:
     text = str(modes_str or "").strip()
     if text.lower() in ("", "none"):
         return ()
-    specs: List[NegativeModeSpec] = []
+    specs: List[MarginNegativeModeSpec] = []
     for part in text.split(","):
         part = part.strip()
         if not part:
@@ -98,11 +105,11 @@ def parse_negative_modes(modes_str: Optional[str]) -> Tuple[NegativeModeSpec, ..
             k_val = int(k_tok.strip())
             if k_val < 1:
                 raise ValueError(f"Negative count K must be >= 1 in {part!r}.")
-            specs.append(NegativeModeSpec(_resolve_mode(mode_tok), k_val))
+            specs.append(MarginNegativeModeSpec(_resolve_mode(mode_tok), k_val))
         else:
-            specs.append(NegativeModeSpec(_resolve_mode(part)))
+            specs.append(MarginNegativeModeSpec(_resolve_mode(part)))
     if not specs:
-        raise ValueError(f"negative.modes parsed empty from {modes_str!r}.")
+        raise ValueError(f"margin_negative_modes parsed empty from {modes_str!r}.")
     return tuple(specs)
 
 
@@ -110,7 +117,7 @@ def _resolve_mode(token: str) -> str:
     key = token.strip().lower()
     if key not in NEGATIVE_MODE_ALIASES:
         raise ValueError(
-            f"Unknown negative mode {token!r}. "
+            f"Unknown margin negative mode {token!r}. "
             f"Choose from {sorted(NEGATIVE_MODE_ALIASES)}."
         )
     return NEGATIVE_MODE_ALIASES[key]
@@ -229,9 +236,9 @@ def sample_langevin_negatives(
     or ``traj_segment_filter`` keeps a subset.
     """
     if eps <= 0.0:
-        raise ValueError("negative.langevin_eps must be > 0.")
+        raise ValueError("margin_langevin_eps must be > 0.")
     if line_search and not (0.0 < line_search_shrink < 1.0):
-        raise ValueError("negative.langevin_line_search_shrink must be in (0, 1).")
+        raise ValueError("margin_langevin_line_search_shrink must be in (0, 1).")
 
     batch_size = int(batch_num_nodes.shape[0])
     x = x_hat.detach().clone()
@@ -302,8 +309,8 @@ def sample_langevin_negatives(
     return neg
 
 
-def sample_negatives(
-    cfg: NegativeConfig,
+def sample_margin_negatives(
+    cfg: MarginNegativeConfig,
     x_hat: torch.Tensor,
     x_gt: torch.Tensor,
     node_batch_idx: torch.Tensor,
@@ -349,7 +356,7 @@ def sample_negatives(
                 traj_segment_filter=cfg.langevin_filter,
             )
         else:
-            raise ValueError(f"Unhandled negative mode={spec.mode!r}")
+            raise ValueError(f"Unhandled margin negative mode={spec.mode!r}")
         if chunk.shape[0] == 0:
             continue
         chunks.append(chunk.detach())

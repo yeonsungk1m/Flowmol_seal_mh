@@ -1,0 +1,62 @@
+# FlowMol3 task-net and its own training recipe (paper settings: 6 update blocks, 256/32/128, 20 epochs).
+training:
+  batch_size: 128
+  trainer_args:
+    max_epochs: 20
+
+lr_scheduler: # task-net Adam; weight_decay is also used by the loss-net Adam
+  base_lr: 1.0e-4
+  warmup_length: 0.0
+  restart_interval: 0 # 0 means no restart
+  restart_type: 'linear'
+  weight_decay: 1.0e-12
+
+mol_fm:
+  tasknet: flowmol
+  parameterization: ctmc # ctmc | endpoint | vector-field | dirichlet
+  time_scaled_loss: True
+  distort_p: 0.2 # late-stage geometry distortion (FlowMol only)
+  distort_t: 0.5
+  fake_atom_p: 0.3 # fake atoms (FlowMol only)
+  fake_atom_std: 1.0
+  total_loss_weights:
+    x: 3.0
+    a: 0.4
+    c: 1.0
+    e: 2.0
+
+vector_field:
+  self_conditioning: True # x_t -> x'_1 -> x_1; the loss-net scores x_1
+  scprop: 0.5 # training: a step takes the self-conditioned path with probability 1 - scprop
+  stochasticity: 30.0 # sampling only: CTMC re-masking (eta in the paper)
+  high_confidence_threshold: 0.9 # sampling only: purity sampling
+  n_vec_channels: 32
+  update_edge_w_distance: True
+  n_hidden_scalars: 256
+  n_hidden_edge_feats: 128
+  s_message_dim:
+  v_message_dim:
+  n_expansion_gvps: 3
+  attention: False
+  n_heads: 32
+  n_recycles: 1
+  separate_mol_updaters: True
+  n_molecule_updates: 6
+  convs_per_update: 1
+  n_cp_feats: 4
+  n_message_gvps: 3
+  n_update_gvps: 3
+  message_norm: sum
+  rbf_dmax: 10
+  rbf_dim: 32
+  time_embedding_dim: 64
+  a_token_dim: 64
+  c_token_dim: 64
+  e_token_dim: 64
+
+interpolant_scheduler:
+  schedule_type:
+    x: 'linear'
+    a: 'linear'
+    c: 'linear'
+    e: 'linear'

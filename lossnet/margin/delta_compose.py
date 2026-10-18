@@ -22,7 +22,6 @@ from typing import Dict, Optional, Sequence, Tuple
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import torch.distributed as dist
 
 from lossnet.margin.geom_metrics import GeometryIndex, geometry_terms
 from lossnet.margin.rmse import molecule_rmse
@@ -111,15 +110,6 @@ class _AttnMixer(nn.Module):
         return F.softmax(logits, dim=-1)
 
 
-def _rank_mean(v: torch.Tensor) -> torch.Tensor:
-    """Average a statistic over DDP ranks so the running means stay identical."""
-    if dist.is_available() and dist.is_initialized() and dist.get_world_size() > 1:
-        v = v.clone()
-        dist.all_reduce(v)
-        v = v / dist.get_world_size()
-    return v
-
-
 class DeltaComposer(nn.Module):
     """Fold named geometry deltas into a single per-molecule margin delta."""
 
@@ -196,13 +186,13 @@ class DeltaComposer(nn.Module):
         if self.is_initialized:
             return
         v = self._stack(values).detach().float()
-        mean = _rank_mean(v.mean(dim=0)).clamp(min=self.init_floor)
+        mean = v.mean(dim=0).clamp(min=self.init_floor)
         self.running_mean.copy_(mean.to(self.running_mean.dtype))
         self.initialized.fill_(True)
 
     @torch.no_grad()
     def _update_running_mean(self, v: torch.Tensor) -> None:
-        batch_mean = _rank_mean(v.detach().float().mean(dim=0)).clamp(min=self.init_floor)
+        batch_mean = v.detach().float().mean(dim=0).clamp(min=self.init_floor)
         m = self.ema_momentum
         self.running_mean.mul_(m).add_((1.0 - m) * batch_mean.to(self.running_mean.dtype))
 
@@ -241,22 +231,19 @@ class DeltaComposer(nn.Module):
         return delta
 
 
-def build_delta_composer(cfg: Optional[dict]) -> Optional[DeltaComposer]:
-    """Build from the ``seal_config.margin`` group. None when the RMSE / FF delta is used."""
-    cfg = dict(cfg or {})
-    combine = cfg.get("combine", "off")
-    # YAML reads a bare `off` as False
-    combine = "off" if combine in (None, False) else str(combine).lower()
+def build_delta_composer(cfg: dict) -> Optional[DeltaComposer]:
+    """Build from a seal config. Returns None when the legacy RMSE delta is used."""
+    combine = str(cfg.get("delta_combine", "off")).lower()
     if combine in ("off", "none", ""):
         return None
-    terms = cfg.get("terms", DEFAULT_DELTA_TERMS)
+    terms = cfg.get("delta_terms", DEFAULT_DELTA_TERMS)
     if isinstance(terms, str):
         terms = [t.strip() for t in terms.split(",") if t.strip()]
     return DeltaComposer(
         terms=terms,
         combine=combine,
-        weights=cfg.get("weights"),
-        ema_momentum=float(cfg.get("ema_momentum", 0.99)),
-        gate_hidden=int(cfg.get("gate_hidden", 32)),
-        attn_dim=int(cfg.get("attn_dim", 32)),
+        weights=cfg.get("delta_weights"),
+        ema_momentum=float(cfg.get("delta_ema_momentum", 0.99)),
+        gate_hidden=int(cfg.get("delta_gate_hidden", 32)),
+        attn_dim=int(cfg.get("delta_attn_dim", 32)),
     )

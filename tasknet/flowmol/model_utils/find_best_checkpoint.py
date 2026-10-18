@@ -18,13 +18,12 @@ def collect_checkpoint_scores(ckpt_dir: Path) -> Dict[Path, float]:
     ckpt_dir = Path(ckpt_dir)
     scores: Dict[Path, float] = {}
 
-    candidates = (list(ckpt_dir.glob("epoch=*.ckpt")) + list(ckpt_dir.glob("best*.ckpt"))
-                  + list(ckpt_dir.glob("last*.ckpt")))
+    candidates = list(ckpt_dir.glob("best*.ckpt")) + list(ckpt_dir.glob("epoch=*.ckpt")) + list(ckpt_dir.glob("last*.ckpt"))
     for ckpt in candidates:
         try:
             state = torch.load(ckpt, map_location="cpu", weights_only=False)
         except TypeError:
-            state = torch.load(ckpt, map_location="cpu", weights_only=False)
+            state = torch.load(ckpt, map_location="cpu")
 
         for cb_state in state.get("callbacks", {}).values():
             if not isinstance(cb_state, dict):
@@ -53,8 +52,28 @@ def collect_checkpoint_scores(ckpt_dir: Path) -> Dict[Path, float]:
     return scores
 
 
+def _best_from_last(ckpt_dir: Path) -> Optional[Tuple[Path, float]]:
+    """ModelCheckpoint's own best_model_path in last.ckpt; it already applied the run's monitor and mode."""
+    last = Path(ckpt_dir) / "last.ckpt"
+    if not last.exists():
+        return None
+    state = torch.load(last, map_location="cpu", weights_only=False)
+    for cb_state in state.get("callbacks", {}).values():
+        if isinstance(cb_state, dict) and cb_state.get("best_model_path"):
+            local = _resolve_local(Path(cb_state["best_model_path"]), Path(ckpt_dir))
+            if local is not None and cb_state.get("best_model_score") is not None:
+                return local, float(cb_state["best_model_score"])
+    return None
+
+
 def find_best_checkpoint(ckpt_dir: Path) -> Tuple[Path, float]:
-    """Return (path, score) for the lowest val_total_loss among saved checkpoints."""
+    """Return (path, score) of the best checkpoint under the run's checkpointing.monitor / mode.
+
+    Falls back to the lowest score among saved checkpoints (min mode) if last.ckpt has no record.
+    """
+    best = _best_from_last(ckpt_dir)
+    if best is not None:
+        return best
     scores = collect_checkpoint_scores(ckpt_dir)
     if not scores:
         raise FileNotFoundError(

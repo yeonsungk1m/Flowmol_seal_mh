@@ -1,0 +1,10 @@
+# SEAL settings shared by every loss-net experiment (identical across task-nets).
+mol_fm:
+  seal_config:
+    type: dynamic # loss-net and task-net updated alternately each batch
+    architecture: gvpgnn
+    input_mode: coords_plus_gt_ace
+    topology: complete
+    train_mode: regression
+    energy_weight: 1.0e-3 # weight of E(x_hat) in the task-net loss
+    lr_loss: 1.0e-4 # loss-net Adam, constant

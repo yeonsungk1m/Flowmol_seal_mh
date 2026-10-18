@@ -1,0 +1,4 @@
+# GEOM-Drugs | FlowMol3 | SEAL-3DS Multi-Lossnet (one encoder per head)
+includes: [data/geom, tasknet/flowmol, lossnet/multi_lossnet]
+wandb:
+  name: geom_flowmol_multi_lossnet

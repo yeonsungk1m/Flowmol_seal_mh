@@ -1,9 +1,4 @@
-"""Multi-head margin Δ: one geometry violation per energy head.
-
-Heads are named after geometry terms (``rmse`` / ``bond`` / ``angle`` /
-``dihedral`` / ``clash``) and are never mixed into one number; each head of the
-loss-net is ranked against its own column.
-"""
+"""Multi-head margin Δ: one geometry violation per energy head."""
 
 from __future__ import annotations
 
@@ -13,6 +8,7 @@ import torch
 
 from lossnet.margin.delta_compose import compute_delta_terms
 from lossnet.margin.geom_metrics import GeometryIndex
+
 
 DEFAULT_HEAD_ORDER = ("rmse", "bond", "dihedral")
 

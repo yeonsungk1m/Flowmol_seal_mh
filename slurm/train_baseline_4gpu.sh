@@ -2,11 +2,11 @@
 # Train FlowMol baseline (no SEAL loss-net) on 4 GPUs.
 #
 # Usage:
-#   bash train_baseline_4gpu.sh
-#   CUDA_VISIBLE_DEVICES=0,1,2,3 bash train_baseline_4gpu.sh
-#   NAME=my_run bash train_baseline_4gpu.sh
-#   NO_LOGGING=1 bash train_baseline_4gpu.sh
-#   WANDB_ENTITY=your-entity bash train_baseline_4gpu.sh
+#   bash slurm/train_baseline_4gpu.sh
+#   CUDA_VISIBLE_DEVICES=0,1,2,3 bash slurm/train_baseline_4gpu.sh
+#   NAME=my_run bash slurm/train_baseline_4gpu.sh
+#   NO_LOGGING=1 bash slurm/train_baseline_4gpu.sh
+#   WANDB_ENTITY=your-entity bash slurm/train_baseline_4gpu.sh
 
 set -euo pipefail
 

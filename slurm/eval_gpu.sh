@@ -2,9 +2,9 @@
 # Evaluate a checkpoint on GPU with paper-style distribution metrics.
 #
 # Usage:
-#   MODEL_DIR=runs/runs_fm3/fm3_baseline_4gpu_bdym62hw bash eval_gpu.sh
-#   MODEL_DIR=... CHECKPOINT=.../epoch=18-step=....ckpt OUT_STEM=val_topk2_5k bash eval_gpu.sh
-#   MODEL_DIR=... N_MOLS=5000 N_SUBSETS=5 bash eval_gpu.sh
+#   MODEL_DIR=runs/runs_fm3/fm3_baseline_4gpu_bdym62hw bash slurm/eval_gpu.sh
+#   MODEL_DIR=... CHECKPOINT=.../epoch=18-step=....ckpt OUT_STEM=val_topk2_5k bash slurm/eval_gpu.sh
+#   MODEL_DIR=... N_MOLS=5000 N_SUBSETS=5 bash slurm/eval_gpu.sh
 #
 # If CHECKPOINT is unset, uses val-best (--use_best).
 

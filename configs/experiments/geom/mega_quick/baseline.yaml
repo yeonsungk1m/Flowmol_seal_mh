@@ -1,0 +1,4 @@
+# GEOM-Drugs | Megalodon-quick | no loss-net
+includes: [data/geom, tasknet/mega_quick, lossnet/none]
+wandb:
+  name: geom_mega_quick_baseline

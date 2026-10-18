@@ -1,0 +1,4 @@
+# GEOM-Drugs | Megalodon | SEAL-3DS multiple constraints merged into one target
+includes: [data/geom, tasknet/mega_large, lossnet/seal_multi]
+wandb:
+  name: geom_mega_large_seal_multi

@@ -1,0 +1,7 @@
+# One energy; target = rmse + bond + dihedral, each divided by its running mean.
+includes: [lossnet/seal_base]
+mol_fm:
+  seal_config:
+    loss_head_mode: scalar
+    delta_combine: norm
+    delta_terms: [rmse, bond, dihedral]

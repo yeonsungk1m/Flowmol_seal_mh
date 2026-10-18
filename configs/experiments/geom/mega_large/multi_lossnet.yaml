@@ -1,0 +1,4 @@
+# GEOM-Drugs | Megalodon | SEAL-3DS Multi-Lossnet (one encoder per head)
+includes: [data/geom, tasknet/mega_large, lossnet/multi_lossnet]
+wandb:
+  name: geom_mega_large_multi_lossnet

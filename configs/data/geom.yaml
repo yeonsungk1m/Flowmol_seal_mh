@@ -1,0 +1,69 @@
+# GEOM-Drugs data, evaluation, checkpointing and logging. Shared by every task-net.
+# Values follow the official FlowMol configs/flowmol3.yml (4 GPUs DDP, edge-budget batches,
+# validation and sampling every 0.05 epoch). Differences: num_workers 2 (2 CPUs per rank under the
+# 8-CPU per-user cap; official 6) and checkpointing as in data/qm9.yaml (best.ckpt + last.ckpt).
+training:
+  output_dir: outputs/
+  num_workers: 2
+  ema_decay: 0
+  # Batches are built by AdaptiveEdgeSampler up to this many edges per GPU, so training.batch_size
+  # (set by tasknet/*.yaml for QM9) is not used for GEOM.
+  max_num_edges: 50000
+  trainer_args:
+    accelerator: gpu
+    devices: 4 # slurm/geom/train.sh requests 4 GPUs and one task per GPU
+    num_nodes: 1
+    strategy: ddp_find_unused_parameters_true
+    accumulate_grad_batches: 1
+    limit_val_batches: 0.002 # fraction of the val split used per validation
+  evaluation:
+    mols_to_sample: 100 # molecules sampled and scored at each validation (split across ranks)
+    sample_interval: 0.05 # epochs between sampling rounds; <= 0 turns it off
+    val_loss_interval: 0.05 # fraction of an epoch between validation runs
+
+wandb:
+  project: flowmol
+  entity: SEAL-multi_head
+  group:
+  name: geom
+  mode: online # disabled | online | offline
+
+dataset:
+  raw_data_dir: /data/bioai/data_kdh/molecule/geom_raw/ # MiDi pickles, downloaded by slurm/data/download.sh
+  processed_data_dir: /data/bioai/data_kdh/molecule/geom_flowmol/ # built by slurm/data/prepare_geom.sh
+  atom_map: ['C', 'H', 'N', 'O', 'F', 'P', 'S', 'Cl', 'Br', 'I']
+  dataset_name: geom
+  dataset_size: # empty: whole dataset
+  confs_per_mol: # empty: every conformer (official setting)
+
+checkpointing: # outputs/{jobid}/checkpoints/: last.ckpt and best.ckpt
+  save_last: True
+  save_top_k: 1
+  filename: best
+  enable_version_counter: False # overwrite best.ckpt instead of writing best-v1.ckpt
+  monitor: 'val_total_loss'
+  mode: min # min | max
+  every_n_epochs: 1
+
+mol_fm:
+  explicit_aromaticity: false # kekulized bonds: none / single / double / triple
+  # Prior sampled by the data module for every graph. FlowMol uses it; Megalodon samples its own.
+  prior_config:
+    x:
+      align: True
+      type: 'centered-normal'
+      kwargs: {std: 1.0}
+    a:
+      align: False
+      type: 'ctmc'
+      kwargs: {}
+    c:
+      align: False
+      type: 'ctmc'
+      kwargs: {}
+    e:
+      align: False
+      type: 'ctmc'
+      kwargs: {}
+  seal_config:
+    type: baseline # set by configs/lossnet/*

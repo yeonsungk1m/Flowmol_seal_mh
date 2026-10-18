@@ -1,0 +1,4 @@
+# QM9 | Megalodon-quick | no loss-net
+includes: [data/qm9, tasknet/mega_quick, lossnet/none]
+wandb:
+  name: qm9_mega_quick_baseline

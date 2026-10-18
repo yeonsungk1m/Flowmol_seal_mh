@@ -29,7 +29,7 @@ class MoleculeDataset(torch.utils.data.Dataset):
 
         # if the processed data directory does not exist, check it relative to the root of flowmol repository
         if not processed_data_dir.exists():
-            processed_data_dir = Path(__file__).parents[3] / processed_data_dir
+            processed_data_dir = Path(__file__).parent.parent.parent / processed_data_dir
             if processed_data_dir.exists():
                 dataset_config['processed_data_dir'] = str(processed_data_dir)
             else:

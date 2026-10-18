@@ -3,7 +3,7 @@ import json
 from flowmol.analysis.molecule_builder import SampledMolecule
 from pathlib import Path
 import torch
-from rdkit import Chem
+from rdkit import Chem, RDLogger
 from collections import Counter
 import wandb
 from flowmol.utils.divergences import DivergenceCalculator
@@ -20,6 +20,10 @@ import pickle
 import pandas as pd
 import numpy as np
 import subprocess
+
+# Invalid sampled molecules are expected; compute_validity already reports counts per failure type.
+RDLogger.DisableLog('rdApp.*')
+from tqdm import tqdm
 
 # TODO: refactor this table and rewrite the check_stability function
 # i want it to always by table[atom_type][charge] = a list of possible valencies
@@ -48,12 +52,10 @@ class SampleAnalyzer():
         dataset='geom_full_kekulized', 
         use_midi_valence=False,
         pb_workers=0,
-        pb_energy=False,
-        verbose=True, # print validity counts and PoseBusters progress
+        pb_energy=False
         ):
 
         self.processed_data_dir = processed_data_dir
-        self.verbose = verbose
 
         if self.processed_data_dir is None:
             self.processed_data_dir = Path(flowmol_root()) / 'data' / dataset
@@ -156,8 +158,7 @@ class SampleAnalyzer():
         if posebusters:
             rdmols = [sample.rdkit_mol for sample in sampled_molecules]
             
-            if self.verbose:
-                print('running bosebusters', flush=True)
+            tqdm.write('running bosebusters')
             df_pb = self.buster.bust(rdmols, None, None)
             pb_results = df_pb.mean().to_dict()
             pb_results = { f'pb_{key}': pb_results[key] for key in pb_results }
@@ -214,8 +215,7 @@ class SampleAnalyzer():
             error_strs.append(f"{key}: {error_message[key]}")
         error_strs.append(f"total: {len(sampled_molecules)}")
 
-        if self.verbose:
-            print(f"Error messages: {', '.join(error_strs)}", flush=True)
+        tqdm.write(f"Error messages: {', '.join(error_strs)}")
 
         results = {
             'frac_valid_mols': n_valid / len(sampled_molecules),
@@ -265,7 +265,7 @@ class SampleAnalyzer():
 
         if not train_reos_file.exists():
             # TODO: download file here
-            print(f"Training REOS and ring counts file not found at {train_reos_file}. Downloading...")
+            tqdm.write(f"Training REOS and ring counts file not found at {train_reos_file}. Downloading...")
             download_reos_train_data(download_path=train_reos_file)
             if not train_reos_file.exists():
                 raise FileNotFoundError(f"Training REOS and ring counts file could not be found at {train_reos_file} after download.")

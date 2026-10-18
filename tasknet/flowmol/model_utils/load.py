@@ -4,23 +4,72 @@ import yaml
 from flowmol.data_processing.data_module import MoleculeDataModule
 from copy import deepcopy
 
-def _merge_config(base: dict, override: dict) -> dict:
+# configs/ at the repo root; ``includes`` entries are resolved against it.
+CONFIG_ROOT = Path(__file__).resolve().parents[3] / 'configs'
+
+
+def _deep_merge(base: dict, override: dict) -> dict:
+    """Recursive dict merge; values in ``override`` win, lists are replaced."""
+    out = deepcopy(base)
     for key, value in override.items():
-        if isinstance(value, dict) and isinstance(base.get(key), dict):
-            _merge_config(base[key], value)
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = _deep_merge(out[key], value)
         else:
-            base[key] = value
-    return base
+            out[key] = deepcopy(value)
+    return out
+
 
 def read_config_file(config_file: Path) -> dict:
-    # process config file into dictionary
+    """Load a YAML config. ``includes: [data/qm9, tasknet/flowmol, ...]`` loads those files
+    (relative to configs/, ``.yaml`` optional) first, in order; this file's own keys win."""
     with open(config_file, 'r') as f:
-        config = yaml.load(f, Loader=yaml.FullLoader)
-    # `base: <path relative to this file>` inherits that config; keys here override it (dicts merge)
-    if 'base' in config:
-        base_file = Path(config_file).parent / config.pop('base')
-        config = _merge_config(read_config_file(base_file), config)
+        config = yaml.load(f, Loader=yaml.FullLoader) or {}
+    merged = {}
+    for include in config.pop('includes', None) or []:
+        merged = _deep_merge(merged, read_config_file(_include_path(include)))
+    return _deep_merge(merged, config)
+
+
+def _include_path(include: str) -> Path:
+    path = CONFIG_ROOT / include
+    return path if path.suffix in ('.yaml', '.yml') else path.with_suffix('.yaml')
+
+
+def config_pieces(config_file: Path) -> dict:
+    """The pieces an experiment file is built from, one dict each: ``experiment`` (the file as
+    written) and one per included folder (``data``, ``tasknet``, ``lossnet``), each with its own
+    includes resolved."""
+    with open(config_file, 'r') as f:
+        experiment = yaml.load(f, Loader=yaml.FullLoader) or {}
+    pieces = {'experiment': experiment}
+    for include in experiment.get('includes') or []:
+        kind = Path(include).parts[0]
+        pieces[kind] = _deep_merge(pieces.get(kind, {}), read_config_file(_include_path(include)))
+    return pieces
+
+
+def apply_overrides(config: dict, overrides) -> dict:
+    """Apply ``key.sub.key=value`` overrides (value parsed as YAML)."""
+    for item in overrides or []:
+        key, _, raw = item.partition('=')
+        if not key or not _:
+            raise ValueError(f'override must look like key.path=value, got {item!r}')
+        value = yaml.safe_load(raw)
+        # YAML 1.1 reads on/off/yes/no as booleans; option values like conf_mode=off are strings.
+        if isinstance(value, bool) and raw.strip().lower() not in ('true', 'false'):
+            value = raw
+        node = config
+        parts = key.split('.')
+        for part in parts[:-1]:
+            if node.get(part) is None:
+                node[part] = {}
+            node = node[part]
+        node[parts[-1]] = value
     return config
+
+
+def tasknet_name(config: dict) -> str:
+    return str(config['mol_fm'].get('tasknet', 'flowmol')).lower()
 
 def model_from_config(config: dict, seed_ckpt: Path = None) -> FlowMol:
 
@@ -29,8 +78,6 @@ def model_from_config(config: dict, seed_ckpt: Path = None) -> FlowMol:
     # get the sample interval (how many epochs between drawing/evaluating)
     sample_interval = config['training']['evaluation']['sample_interval']
     mols_to_sample = config['training']['evaluation']['mols_to_sample']
-    # REOS / ring metrics compare against the GEOM-drugs train set; turn off for other datasets
-    functional_validity = config['training']['evaluation'].get('functional_validity', True)
 
 
     # get the filepath of the n_atoms histogram
@@ -45,10 +92,10 @@ def model_from_config(config: dict, seed_ckpt: Path = None) -> FlowMol:
                                             marginal_dists_file=marginal_dists_file,
                                             sample_interval=sample_interval,
                                             n_mols_to_sample=mols_to_sample,
-                                            sample_functional_validity=functional_validity,
-                                            vector_field_config=config['vector_field'],
-                                            interpolant_scheduler_config=config['interpolant_scheduler'], 
-                                            lr_scheduler_config=config['lr_scheduler'],
+                                            vector_field_config=config.get('vector_field', {}),  # FlowMol-only sections
+                                            interpolant_scheduler_config=config.get('interpolant_scheduler', {}),
+                                            lr_scheduler_config=config.get('lr_scheduler', {}),
+                                            megalodon_config=config.get('megalodon'),
                                             **config['mol_fm'])
     else:
         model = FlowMol(atom_type_map=atom_type_map, 
@@ -56,10 +103,10 @@ def model_from_config(config: dict, seed_ckpt: Path = None) -> FlowMol:
                         marginal_dists_file=marginal_dists_file,
                         sample_interval=sample_interval,
                         n_mols_to_sample=mols_to_sample,
-                        sample_functional_validity=functional_validity,
-                        vector_field_config=config['vector_field'],
-                        interpolant_scheduler_config=config['interpolant_scheduler'], 
-                        lr_scheduler_config=config['lr_scheduler'],
+                        vector_field_config=config.get('vector_field', {}),  # FlowMol-only sections
+                        interpolant_scheduler_config=config.get('interpolant_scheduler', {}),
+                        lr_scheduler_config=config.get('lr_scheduler', {}),
+                        megalodon_config=config.get('megalodon'),
                         **config['mol_fm'])
     
     return model
@@ -77,6 +124,8 @@ def data_module_from_config(config: dict) -> MoleculeDataModule:
         fake_atom_p = config['mol_fm']['fake_atom_p']
     except KeyError:
         fake_atom_p = 0.0
+    if tasknet_name(config) != 'flowmol':
+        fake_atom_p = 0.0  # fake atoms are a FlowMol feature; other task-nets ignore the setting
 
     try:
         fake_atom_std = config['mol_fm']['fake_atom_std']

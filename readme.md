@@ -1,154 +1,89 @@
-# FlowMol3: Flow Matching for 3D De Novo Small-Molecule Generation
+# SEAL-3DS-molecule
 
-[![arXiv](https://img.shields.io/badge/arXiv-1234.56789-b31b1b.svg?style=flat)](https://arxiv.org/abs/2508.12629)
+SEAL loss-nets for 3D molecule generation. A generative **task-net** (FlowMol3 or Megalodon)
+is trained together with a **loss-net** that scores a generated 3D pose against the gold
+pose; the loss-net's energy is added to the task-net loss. Experiments cover a single
+geometric target (RMSD), several targets merged into one, and multi-head loss-nets with one
+energy per target (constant or confidence-based head weights).
 
-![Image](etc/images/ga_.png)
+Datasets: QM9 and GEOM-Drugs, both downloaded and processed exactly as the official FlowMol
+repository does.
 
-This repository is a **SEAL-extended fork** of FlowMol3 (loss-net / margin training).  
-For a full reproduce checklist (env, data, train, eval), see **[REPRODUCE.md](REPRODUCE.md)**.
+## Quick start
 
-Upstream FlowMol3: https://github.com/Dunni3/FlowMol
+All commands run from the repository root on the Slurm cluster; jobs write logs to `logs/`
+and results to `outputs/<jobid>/`.
 
-## Repository layout
+**1. Environment**
 
-| Path | Contents |
-|------|----------|
-| `tasknet/` | Generative backbones; `tasknet/flowmol/` is the `flowmol` package |
-| `lossnet/` | SEAL loss-net: shared features, backbones (`linear`, `gvpgnn`, `graphormer`), losses, `margin/`, `negative/` |
-| `configs/` | FlowMol3 configs; QM9 baseline / SEAL configs in `configs/qm9/` |
-| `slurm/` | Local 4-GPU launchers and QM9 sbatch scripts (`slurm/qm9/`) |
-| `evaluation/` | Sampling and metrics (`test.py`), FlowMol3 paper evaluation, `fm3_evals/` |
-| `setup/` | Environment build script, lock file, shared env helpers |
-| `utils/` | Dataset processing scripts |
-| `etc/` | Docs, examples, images, `legacy/` (test-time GBI, old loss-net API) |
-| `outputs/` | Run outputs (contents are git-ignored) |
-| `train.py` | Training entry point |
-
-`flowmol` lives under `tasknet/` and `lossnet` at the repo root: `pip install -e .`
-(see `setup/build_env_pro6000.sh`) or put the repo root and `tasknet/` on `PYTHONPATH`
-(`setup/common_env.sh` and `slurm/qm9/common.sh` do this).
-
-## Citing FlowMol3 (and what's going on the the FlowMol versions?)
-
-Unintentionally, FlowMol has gone through a few iterations of improvement. We have released three versions along with three preprints. FlowMol3 is the current and final version, it was released publicly on August 18th, 2025 and will (hopefully) soon find its home in a journal publication.
-
-> Dunn, I. & Koes, D. R. FlowMol3: Flow Matching for 3D De Novo Small-Molecule Generation. Preprint at https://doi.org/10.48550/arXiv.2508.12629 (2025).
-
-
-Earlier versions of FlowMol are still accessible (see next 2 sections), but we recommend using FlowMol3 for all new work.
-
-### FlowMol1
-
-This is the first FlowMol preprint. The code for this version is available at [this v0.1 tag](https://github.com/Dunni3/FlowMol/releases/tag/v0.1). Citation is below.
-
-> Dunn, I. & Koes, D. R. Mixed Continuous and Categorical Flow Matching for 3D De Novo Molecule Generation. Preprint at https://doi.org/10.48550/arXiv.2404.19739 (2024).
-
-### FlowMol2
-
-FlowMol2 (referred to as FlowMol-CTMC originally) as presented the Machine Learning for Structural Biology workshop at NeurIPS 2024. Its available with the [FlowMol 2.0 release](https://github.com/Dunni3/FlowMol/releases/tag/v2.0). The primary difference between FlowMol1 and FlowMol2 is the use of CTMC-based discrete flow matching on categorical modalities. Citation is below.
-
-> Dunn, I. & Koes, D. R. Exploring Discrete Flow Matching for 3D De Novo Molecule Generation. Preprint at https://doi.org/10.48550/arXiv.2411.16644 (2024).
-
-# Environment Setup
-
-This fork uses the `flowmol_bw` env (PyTorch 2.7.1 + CUDA 12.8; Ampere through Blackwell GPUs). Build it with conda or mamba:
-
-```console
-bash setup/build_env_pro6000.sh
-conda activate flowmol_bw
+```bash
+bash setup/build_env_seal3ds_mol.sh   # seal3ds_mol: FlowMol and Megalodon
+bash setup/build_env_pro6000.sh       # flowmol_bw:  FlowMol only (same packages minus torch_geometric, omegaconf)
 ```
 
-Requirements and options are described in [REPRODUCE.md](REPRODUCE.md#1-environment-flowmol_bw).
+Both are PyTorch 2.7.1 + CUDA 12.8, pinned by `setup/flowmol_bw.lock.txt` (`seal3ds_mol` takes
+wandb 0.30 instead of the pinned one).
+Slurm scripts use `seal3ds_mol` for Megalodon configs and `flowmol_bw` otherwise; set
+`ENV_NAME=...` to choose.
 
-# Using FlowMol3
+**2. Data** (raw and processed files live in `/data/bioai/data_kdh/molecule/`)
 
-The easiest way to start using trained models is like so:
-
-```python
-import flowmol
-model = flowmol.load_pretrained().cuda().eval() # load model
-sampled_molecules = model.sample_random_sizes(n_molecules=10, n_timesteps=250) # sample molecules
-rdkit_mols = [ mol.rdkit_mol for mol in sampled_molecules ] # convert to rdkit molecules
+```bash
+sbatch slurm/data/download.sh         # QM9 (gdb9) and GEOM-Drugs (MiDi pickles)
+sbatch slurm/data/prepare_qm9.sh      # -> qm9_flowmol/
+sbatch slurm/data/prepare_geom.sh     # -> geom_flowmol/
 ```
 
-The pretrained models that are available for use are described in the [trained models readme](tasknet/flowmol/trained_models/readme.md) and can also be listed with `help(flowmol.load_pretrained)`. `flowmol.load_pretrained` will download trained models at runtime if they are not already present in the `tasknet/flowmol/trained_models/` directory. You can manually download all available trained models following the instructions in the [trained models readme](tasknet/flowmol/trained_models/readme.md).
+**3. Train** (the final evaluation runs at the end of each job)
 
-## Notebook Example
-
-There is a [notebook example available here](etc/examples/flowmol_demo.ipynb). The notebook contents won't render on github because it includes py3dmol visualizations. You can view the notebook contents on [google colab](https://colab.research.google.com/github/Dunni3/FlowMol/blob/main/examples/flowmol_demo.ipynb) but you won't be able to run the notebook there because the environment is not set up. You can run the notebook locally after setting up the environment as described above and installing the visualization dependency with `pip install py3Dmol`.
-
-
-# How we define a model (config files)
-
-Specifications of the model and the data that the model is trained on are all packaged into one config file. The config files are just yaml files. Once you setup your config file, you pass it as input to the data processing scripts in addition to the training scripts. An example config file is provided at `configs/dev.yml`. This example config file also has some helpful comments in it describing what the different parameters mean.
-
-Actual config files used to train models presented in the paper are available in the `tasknet/flowmol/trained_models/` directory.
-
-Note, you don't have to reprocess the dataset for every model you train, as long as the models you are training contain the same parameters under the `dataset` section of the config file. 
-
-# Sampling
-In addition to the sampling example provided in the "Using FlowMol3" section, you can also sample from a trained model using the `test.py` script which has some extra features built into it like returning sampling trajectories and computing metrics on the generated molecules. To sample from a trained model, using `test.py`, pass a trained model directory or a checkpoint with the `--model_dir` or `--checkpoint` arguments, respectively. Also noteably the `--reos_raw` argument will write a file containing all the raw results on the functional group and ring systems analysis.
-
-Here's an example command to sample from a trained model:
-
-```console
-python evaluation/test.py --model_dir=tasknet/flowmol/trained_models/flowmol3 --n_mols=100 --output_file=brand_new_molecules.sdf
+```bash
+bash slurm/qm9/submit_all.sh flowmol             # the six QM9 experiments with FlowMol3
+sbatch slurm/qm9/train.sh mega_large/mh_conf     # one QM9 experiment with Megalodon
+sbatch slurm/geom/train.sh flowmol/baseline      # GEOM-Drugs, 4 GPUs
 ```
 
-The output file, if specified, must be an SDF file. If not specified, sampled molecules will be written to the model directory. You can also have the script produce a molecule for every integration step to see the evolution of the molecule over time by adding the `--xt_traj` and/or `--ep_traj` flag. You can compute all of the metrics reported in the paper by adding the `--metrics` flag.
+| Experiment | Loss-net |
+|------------|----------|
+| `baseline` | none (task-net loss only) |
+| `seal_single` | one energy, target = RMSD |
+| `seal_multi` | one energy, target = RMSD + bond + dihedral terms merged |
+| `mh_const` | one head per target, shared encoder, fixed head weights |
+| `mh_conf` | as `mh_const`, head weights from Hedge confidence |
+| `multi_lossnet` | one encoder per target |
 
-## Reproducing paper results
+**4. Evaluate again** (5000 molecules from the val-best checkpoint)
 
-Run the `test.py` script as described above using the model to get an sdf file of molecules. Use the `--metrics` flag to compute all metrics in the paper except for the GFN2-xtb energy minimization; this will cause metrics to be written to the same directory as the output file. The energy minimization is done using `evaluation/fm3_evals/geometry/xtb_optimization.py` and `evaluation/fm3_evals/geometry/rmsd_energy.py`.
-
-# Datasets
-
-Our workflow for datasets is:
-1. download the raw dataset
-2. process the dataset using one of the `process_<dataset>.py` scripts. these scripts accept a config file as input. You can use one of the config files packaged with the trained models in the `trained_models/` directory.
-3. now you will be able to train a model using the processed dataset, as long as the dataset configuration in the config file you use to train the model matches the dataset configuration in the config file you used to process the dataset.
-
-<!-- ## QM9
-
-Starting from the root of this repository, run these commands to download the raw qm9 dataset:
-```console
-mkdir data/qm9_raw
-cd data/qm9_raw
-wget https://deepchemdata.s3-us-west-1.amazonaws.com/datasets/molnet_publish/qm9.zip
-wget -O uncharacterized.txt https://ndownloader.figshare.com/files/3195404
-unzip qm9.zip
+```bash
+sbatch slurm/qm9/evaluate.sh <train jobid>
 ```
 
-You can run this command to process the qm9 dataset:
-```console
-python utils/process_qm9.py --config=configs/qm9_ctmc.yaml
-``` -->
+## Layout
 
-## GEOM-Drugs
-
-We use the dataset files [created by MiDi](https://github.com/cvignac/MiDi). The dataset is archived at Zenodo: https://doi.org/10.5281/zenodo.19150583
-
-Run the following command from the root of this repository to download the geom-drugs dataset:
-
-```console
-wget -r -np -nH --cut-dirs=2 --reject "index.html*" -P data/ https://bits.csb.pitt.edu/files/geom_raw/
+```
+configs/      experiment configs, composed from data/ + tasknet/ + lossnet/ pieces
+tasknet/      generative models: flowmol/ (FlowMol3 + the SEAL training loop), megalodon/
+lossnet/      loss-net architectures, losses, margins, negative samplers
+evaluation/   sampling + metrics (test.py), FlowMol3 paper evaluation, post-hoc analysis
+utils/        dataset processing (process_qm9.py, process_geom.py)
+slurm/        job scripts: data/, qm9/, geom/, posthoc/
+setup/        environment builds
+train.py      entry point for every training run
 ```
 
-Then, from the root of this repository, run these commands to process the geom dataset:
+## Documentation
 
+[docs/](docs/README.md) ([English](docs/en/README.md) · [한국어](docs/ko/README.md)):
+directory layout, conventions, every config option, and the experiment guide (data,
+experiments, evaluation, output files and metrics).
 
-```console
-python utils/process_geom.py data/geom_raw/train_data.pickle --config=configs/flowmol3.yml
-python utils/process_geom.py data/geom_raw/test_data.pickle --config=configs/flowmol3.yml
-python utils/process_geom.py data/geom_raw/val_data.pickle --config=configs/flowmol3.yml
-```
+## Built on
 
-Note that these commands assumed you have downloaded our trained models as described above.
+- **FlowMol3**, [Dunni3/FlowMol](https://github.com/Dunni3/FlowMol): task-net, data processing
+  and evaluation. Dunn, I. & Koes, D. R. FlowMol3: Flow Matching for 3D De Novo Small-Molecule
+  Generation. [arXiv:2508.12629](https://doi.org/10.48550/arXiv.2508.12629) (2025).
+- **Megalodon**, [NVIDIA-BioNeMo/megalodon](https://github.com/NVIDIA-BioNeMo/megalodon)
+  (vendored in `tasknet/megalodon/`, see [tasknet/README.md](tasknet/README.md)).
+  [arXiv:2505.18392](https://arxiv.org/abs/2505.18392) (2025).
+- **GEOM-Drugs** split files from [MiDi](https://github.com/cvignac/MiDi).
 
-# Training
-
-Run the `train.py` script. You can either pass a config file, or you can pass a trained model checkpoint for resuming. Note in the latter case, the script assumes the checkpoint is inside of a directory that contains a config file. To see the expected file structure of a model directory, refer to the [trained models readme](tasknet/flowmol/trained_models/readme.md). Here's an example command to train a model:
-
-```console
-python train.py --config=configs/flowmol3.yml
-```
+See [LICENSE](LICENSE) and `tasknet/megalodon/LICENSE/`.

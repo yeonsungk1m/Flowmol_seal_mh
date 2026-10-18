@@ -1,0 +1,14 @@
+# Megalodon-quick (model_name megav3): lighter edges (64-dim), 10 layers.
+includes: [tasknet/megalodon_base]
+megalodon:
+  dynamics:
+    model_name: megav3
+    model_args: # atom_classes / edge_classes are set from the data
+      invariant_edge_feat_dim: 64
+      invariant_node_feat_dim: 256
+      n_vector_features: 64
+      equivariant_node_feature_dim: 3
+      num_layers: 10
+      num_heads: 4
+      dist_size: 16
+      prune_edges: False

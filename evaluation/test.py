@@ -26,7 +26,7 @@ def parse_args():
 
     p.add_argument('--n_mols', type=int, default=100, help='The number of molecules to generate.')
     p.add_argument('--n_atoms_per_mol', type=int, default=None, help="The number of atoms in every molecule. If None, the number of atoms will be sampled independently for each molecule from the training data distribution.")
-    p.add_argument('--n_timesteps', type=int, default=250, help="Number of timesteps for integration via Euler's method")
+    p.add_argument('--n_timesteps', type=int, default=None, help="Integration steps. Default: the model's own (FlowMol 250, Megalodon interpolant.timesteps)")
     # p.add_argument('--visualize', action='store_true', help='Visualize the sampled trajectories')
     p.add_argument('--xt_traj', action='store_true', help='Save the x-t trajectory of the sampled molecules')
     p.add_argument('--ep_traj', action='store_true', help='Save the endpoint trajectory of the sampled molecules')
@@ -89,7 +89,7 @@ if __name__ == "__main__":
         model_dir = args.model_dir
         if args.use_best:
             checkpoint_file, best_val_score = find_best_checkpoint(model_dir / 'checkpoints')
-            print(f'Using val-best checkpoint: {checkpoint_file} (val_total_loss={best_val_score:.6f})')
+            print(f'Using best checkpoint: {checkpoint_file} (monitored score={best_val_score:.6f})')
         else:
             checkpoint_file = args.model_dir / 'checkpoints' / 'last.ckpt'
     elif args.checkpoint is not None:
@@ -216,7 +216,7 @@ if __name__ == "__main__":
                 f.write(f'{k}: {v}\n')
             f.write(f'checkpoint: {checkpoint_file}\n')
             if best_val_score is not None:
-                f.write(f'val_total_loss: {best_val_score}\n')
+                f.write(f'best_monitor_score: {best_val_score}\n')
             f.write(f'sampling_time_sec: {sampling_time}\n')
             f.write(f'device: {device}\n')
             f.write(f'n_mols: {args.n_mols}\n')

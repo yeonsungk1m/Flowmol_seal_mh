@@ -2,9 +2,9 @@
 # Evaluate val-best checkpoint on CPU (optionally log metrics to the training W&B run).
 #
 # Usage:
-#   MODEL_DIR=runs/runs_fm3/fm3_baseline_4gpu_bdym62hw bash eval_cpu.sh
-#   MODEL_DIR=runs/runs_fm3/fm3_seal_dynamic_4gpu_8cz2qelu N_MOLS=100 bash eval_cpu.sh
-#   NO_LOGGING=1 MODEL_DIR=... bash eval_cpu.sh
+#   MODEL_DIR=runs/runs_fm3/fm3_baseline_4gpu_bdym62hw bash slurm/eval_cpu.sh
+#   MODEL_DIR=runs/runs_fm3/fm3_seal_dynamic_4gpu_8cz2qelu N_MOLS=100 bash slurm/eval_cpu.sh
+#   NO_LOGGING=1 MODEL_DIR=... bash slurm/eval_cpu.sh
 
 set -euo pipefail
 

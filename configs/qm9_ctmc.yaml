@@ -1,0 +1,113 @@
+# QM9 FlowMol3 (CTMC), 1 GPU. Base for slurm/train_qm9_exp.sh; SEAL settings come from CLI flags per experiment.
+# Architecture / prior / loss weights copied from configs/flowmol3.yml (GEOM); dataset, devices and intervals changed for QM9.
+training:
+  output_dir: outputs/
+  batch_size: 128
+  num_workers: 2
+  ema_decay: 0
+  max_num_edges: # empty: fixed batch_size; AdaptiveEdgeSampler's epoch length assumes GEOM-sized molecules
+  trainer_args:
+    max_epochs: 20
+    accelerator: gpu
+    devices: 1
+    num_nodes: 1
+    accumulate_grad_batches: 1
+    limit_val_batches: 0.25
+
+  evaluation:
+    mols_to_sample: 100 # molecules sampled per evaluation round
+    sample_interval: 1.0 # epochs between sampling rounds
+    val_loss_interval: 1.0 # fraction of an epoch between validation runs
+
+wandb:
+  project: flowmol
+  entity: SEAL-multi_head
+  group:
+  name: qm9
+  mode: online # disabled | online | offline
+
+lr_scheduler:
+  base_lr: 1.0e-4
+  warmup_length: 0.0
+  restart_interval: 0 # 0 means no restart
+  restart_type: 'linear'
+  weight_decay: 1.0e-12
+
+dataset:
+  raw_data_dir: /data/bioai/data_kdh/molecule/qm9_raw/ # gdb9.sdf, gdb9.sdf.csv, uncharacterized.txt
+  processed_data_dir: /data/bioai/data_kdh/molecule/qm9_flowmol/ # built by slurm/data/prepare_qm9.sh
+  atom_map: ['C', 'H', 'N', 'O', 'F']
+  dataset_name: qm9
+  dataset_size: # empty: whole dataset
+
+checkpointing:
+  save_last: True
+  save_top_k: 1
+  monitor: 'val_total_loss'
+  every_n_epochs: 1
+
+mol_fm:
+  explicit_aromaticity: false
+  distort_p: 0.2
+  fake_atom_p: 0.3
+  parameterization: ctmc
+  time_scaled_loss: True
+  total_loss_weights:
+    x: 3.0
+    a: 0.4
+    c: 1.0
+    e: 2.0
+  prior_config:
+    x:
+      align: True
+      type: 'centered-normal'
+      kwargs: {std: 1.0}
+    a:
+      align: False
+      type: 'ctmc'
+      kwargs: {}
+    c:
+      align: False
+      type: 'ctmc'
+      kwargs: {}
+    e:
+      align: False
+      type: 'ctmc'
+      kwargs: {}
+  seal_config:
+    type: baseline # overridden by --seal_* flags
+
+vector_field:
+  self_conditioning: True
+  stochasticity: 30.0
+  high_confidence_threshold: 0.9
+  n_vec_channels: 32
+  update_edge_w_distance: True
+  n_hidden_scalars: 256
+  n_hidden_edge_feats: 128
+  s_message_dim:
+  v_message_dim:
+  n_expansion_gvps: 3
+  attention: False
+  n_heads: 32
+  n_recycles: 1
+  separate_mol_updaters: True
+  n_molecule_updates: 6
+  convs_per_update: 1
+  n_cp_feats: 4
+  n_message_gvps: 3
+  n_update_gvps: 3
+  message_norm: sum
+  rbf_dmax: 10
+  rbf_dim: 32
+  time_embedding_dim: 64
+  a_token_dim: 64
+  c_token_dim: 64
+  e_token_dim: 64
+
+interpolant_scheduler:
+  schedule_type:
+    x: 'linear'
+    a: 'linear'
+    c: 'linear'
+    e: 'linear'

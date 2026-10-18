@@ -89,7 +89,8 @@ def process_split(split_df, split_name, args, dataset_config):
     all_atom_charges = []
     all_bond_types = []
     all_bond_idxs = []
-    all_bond_order_counts = torch.zeros(5, dtype=torch.int64)
+    # The featurizer below runs kekulized (none/single/double/triple), so 4 bond orders, as in process_geom.py.
+    all_bond_order_counts = torch.zeros(4, dtype=torch.int64)
 
     mol_featurizer = MoleculeFeaturizer(config['dataset']['atom_map'], n_cpus=args.n_cpus)
 
@@ -232,7 +233,8 @@ def process_split(split_df, split_name, args, dataset_config):
         unique_valencies_dict[atom_type][charge].append(valency)
 
     # write unique valencies to a file
-    valencies_file = output_dir / f'{split_name}_valencies.json'
+    # SampleAnalyzer globs train_data_valencies_*.json; same name process_geom.py writes for kekulized data.
+    valencies_file = output_dir / f'{split_name}_valencies_kekulized.json'
     with open(valencies_file, 'w') as f:
         json.dump(unique_valencies_dict, f)
 

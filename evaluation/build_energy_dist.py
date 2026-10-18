@@ -2,7 +2,7 @@
 """Build processed_data_dir/energy_dist.npz (MMFF energy histogram) for energy_js_div.
 
 energy_dist.npz is NOT shipped with FlowMol releases / bits.csb.pitt.edu — only
-train_reos_ring_counts.pkl is. Local copies exist under data/geom/ and data/qm9/;
+train_reos_ring_counts.pkl is. For QM9 slurm/data/prepare_qm9.sh builds it in processed_data_dir;
 for geom_full_kekulized we regenerate from the processed training set.
 
 Usage:

@@ -1,0 +1,11 @@
+# Megalodon (paper "Megalodon", model_name mega_large): 10 layers, 256-dim nodes and edges.
+includes: [tasknet/megalodon_base]
+megalodon:
+  dynamics:
+    model_name: mega_large
+    model_args: # atom_classes / edge_classes are set from the data
+      invariant_edge_feat_dim: 256
+      invariant_node_feat_dim: 256
+      equivariant_node_feature_dim: 3
+      num_layers: 10
+      num_heads: 4
