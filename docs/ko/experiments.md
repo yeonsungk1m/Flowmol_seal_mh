@@ -64,7 +64,7 @@ val-best 체크포인트 → task-net 고유의 생성 step 수(FlowMol 250, Meg
 | 칼럼 | 의미 |
 |------|------|
 | `epoch`, `step` | 해당 validation의 epoch 번호와 global step |
-| `is_best` | `best.ckpt`로 저장된 validation에만 True (`checkpointing.monitor` / `mode` 기준). `--resume`하면 같은 파일에 이어서 기록 |
+| `is_best` | 그 validation에서 best를 갱신했으면 True (그때 `best.ckpt`가 저장됨, `checkpointing.monitor` / `mode` 기준). 마지막 True가 최종 `best.ckpt`. `--resume`하면 같은 파일에 이어서 기록 |
 | `val_total_loss` | 검증 flow matching loss (아래 4개의 가중합) |
 | `x_val_loss`, `a_val_loss`, `c_val_loss`, `e_val_loss` | 좌표 / 원자 종류 / 전하 / 결합 |
 | `val_loss_net`, `val_energy`, `val_e_diff`, `val_mh_*` 등 | loss-net 통계 (SEAL 실험만) |

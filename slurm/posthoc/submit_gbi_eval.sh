@@ -92,4 +92,4 @@ done
 
 echo
 echo "when finished:"
-echo "  python evaluation/compare_gbi_metrics.py ${EVAL_DIR}"
+echo "  python -u evaluation/compare_gbi_metrics.py ${EVAL_DIR}"

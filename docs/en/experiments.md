@@ -84,7 +84,7 @@ See [structure.md](structure.md#outputs-and-logs) for the folder layout.
 | Columns | Meaning |
 |---------|---------|
 | `epoch`, `step` | Epoch index and global step of the validation |
-| `is_best` | True on the validation saved as `best.ckpt` (`checkpointing.monitor` / `mode`). After `--resume` new rows are appended to the same file |
+| `is_best` | True when that validation set a new best (`best.ckpt` written then; `checkpointing.monitor` / `mode`). The last True is the final `best.ckpt`. After `--resume` new rows are appended to the same file |
 | `val_total_loss` | Validation flow matching loss (weighted sum of the four below) |
 | `x_val_loss`, `a_val_loss`, `c_val_loss`, `e_val_loss` | Coordinates / atom types / charges / bonds |
 | `val_loss_net`, `val_energy`, `val_e_diff`, `val_mh_*`, ... | Loss-net statistics (SEAL runs only) |

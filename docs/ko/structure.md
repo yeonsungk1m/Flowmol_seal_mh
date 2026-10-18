@@ -91,7 +91,7 @@ outputs/<jobid>/
 ├── checkpoints/
 │   ├── last.ckpt            # 마지막 epoch
 │   └── best.ckpt            # checkpointing.monitor / mode 기준 best epoch
-├── val_metrics.csv          # epoch마다 한 줄. is_best가 best.ckpt로 저장된 epoch을 표시
+├── val_metrics.csv          # validation마다 한 줄. is_best: 그때 best를 갱신했는지
 ├── data/                    # 생성 분자 (최종 평가)
 │   ├── best_5k.sdf          #   best.ckpt로 생성한 분자 5000개
 │   ├── best_5k_metrics.{txt,pkl}

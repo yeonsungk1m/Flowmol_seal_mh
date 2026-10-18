@@ -68,7 +68,7 @@ common_seal=(
 )
 
 cmd_baseline() {
-  echo "${PYTHON}" train.py \
+  echo "${PYTHON}" -u train.py \
     --config "${CONFIG}" \
     --name qm9_baseline \
     --seed "${SEED}" \
@@ -77,14 +77,14 @@ cmd_baseline() {
 }
 
 cmd_seal_scalar() {
-  echo "${PYTHON}" train.py \
+  echo "${PYTHON}" -u train.py \
     "${common_seal[@]}" \
     --name "qm9_seal_scalar_reg_ll${LL}_ew${EW}" \
     --seal_loss_head_mode scalar
 }
 
 cmd_mh_shared() {
-  echo "${PYTHON}" train.py \
+  echo "${PYTHON}" -u train.py \
     "${common_seal[@]}" \
     --name "qm9_seal_mh_shared_reg_ll${LL}_ew${EW}" \
     --seal_loss_head_mode multihead \
@@ -92,7 +92,7 @@ cmd_mh_shared() {
 }
 
 cmd_mh_branched() {
-  echo "${PYTHON}" train.py \
+  echo "${PYTHON}" -u train.py \
     "${common_seal[@]}" \
     --name "qm9_seal_mh_branched_reg_ll${LL}_ew${EW}" \
     --seal_loss_head_mode multihead \
@@ -100,7 +100,7 @@ cmd_mh_branched() {
 }
 
 cmd_mh_independent() {
-  echo "${PYTHON}" train.py \
+  echo "${PYTHON}" -u train.py \
     "${common_seal[@]}" \
     --name "qm9_seal_mh_independent_reg_ll${LL}_ew${EW}" \
     --seal_loss_head_mode multihead \

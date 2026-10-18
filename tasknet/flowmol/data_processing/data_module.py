@@ -53,14 +53,16 @@ class MoleculeDataModule(pl.LightningDataModule):
     def val_dataloader(self):
 
         if self.max_num_edges is not None:
-            batch_sampler = AdaptiveEdgeSampler(self.val_dataset, self.max_num_edges, distributed=self.distributed)
+            # Same molecules, same order every validation (limit_val_batches takes the same slice).
+            batch_sampler = AdaptiveEdgeSampler(self.val_dataset, self.max_num_edges, distributed=self.distributed,
+                                                shuffle=False)
             batch_kwargs = {
                 'batch_sampler': batch_sampler,
             }
         else:
             batch_kwargs = {
                 'batch_size': self.batch_size * 2,
-                'shuffle': True,
+                'shuffle': False,
             }
 
         dataloader = DataLoader(self.val_dataset, 

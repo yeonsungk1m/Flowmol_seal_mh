@@ -89,12 +89,12 @@ if [[ -n "${MAX_EDGES}" ]]; then
 fi
 
 if [[ -n "${RESUME}" ]]; then
-  python train.py \
+  python -u train.py \
     --resume "${RESUME}" \
     --seed "${SEED}" \
     "${EXTRA_ARGS[@]}"
 else
-  python train.py \
+  python -u train.py \
     --config "${CONFIG}" \
     --name "${NAME}" \
     --seed "${SEED}" \

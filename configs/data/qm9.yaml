@@ -9,7 +9,7 @@ training:
     devices: 1
     num_nodes: 1
     accumulate_grad_batches: 1
-    limit_val_batches: 0.25 # fraction of val.smol used per validation (shuffled each epoch)
+    limit_val_batches: 0.25 # fraction of the val split used per validation (not shuffled: the same molecules every time)
   evaluation:
     mols_to_sample: 100 # molecules sampled and scored after each training epoch
     sample_interval: 1.0 # epochs between sampling rounds; <= 0 turns it off

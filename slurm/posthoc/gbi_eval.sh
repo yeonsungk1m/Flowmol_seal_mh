@@ -90,7 +90,7 @@ done
 echo "mode=${MODE} gbi_args=${GBI_ARGS} batch=${BATCH_SIZE} n_timesteps=${N_TIMESTEPS}" > "${EVAL_DIR}/gbi_config.txt"
 
 # shellcheck disable=SC2086
-python "${GBI_CMD[@]}" \
+python -u "${GBI_CMD[@]}" \
   --checkpoint "${CHECKPOINT}" \
   --n_mols "${N_MOLS}" \
   --batch_size "${BATCH_SIZE}" \

@@ -14,6 +14,7 @@ import dgl
 import sys
 import os
 import pandas as pd
+import logging
 from tqdm import tqdm
 
 # Match pose_estimation_experiment: avoid wandb 0.16.x METADATA crash
@@ -27,11 +28,39 @@ from flowmol.model_utils.sweep_config import merge_config_and_args, register_hyp
 from flowmol.model_utils.load import read_config_file, model_from_config, data_module_from_config, apply_overrides, tasknet_name, config_pieces
 from flowmol.utils.ema import ExponentialMovingAverage
 
+# float32 matmul stays at full precision ("highest"); drop Lightning's suggestion to lower it.
+logging.getLogger('lightning_utilities.core.rank_zero').addFilter(
+    lambda record: 'set_float32_matmul_precision' not in record.getMessage())
+
 class TrainOnlyProgressBar(TQDMProgressBar):
     """One bar only: the nested validation bar leaves cursor-up codes ([A) in Slurm logs."""
 
     def init_validation_tqdm(self):
         return Tqdm(disable=True)
+
+    # Validation output (sampling metrics, the per-epoch summary) goes after the finished train bar:
+    # end the bar's line when validation starts and keep it from redrawing until training resumes.
+    def on_validation_start(self, trainer, pl_module):
+        super().on_validation_start(trainer, pl_module)
+        bar = self._train_progress_bar
+        if trainer.sanity_checking or not self.is_enabled or bar is None or bar.disable:
+            return
+        bar.refresh()
+        bar.fp.write('\n')
+        bar.fp.flush()
+        bar.disable = True
+
+    def _resume_train_bar(self):
+        if self.is_enabled and self._train_progress_bar is not None:
+            self._train_progress_bar.disable = False
+
+    def on_train_epoch_start(self, trainer, *args):
+        self._resume_train_bar()
+        super().on_train_epoch_start(trainer, *args)
+
+    def on_train_batch_start(self, trainer, pl_module, batch, batch_idx):
+        # validation in the middle of an epoch (val_check_interval < 1)
+        self._resume_train_bar()
 
     def get_metrics(self, trainer, pl_module):
         metrics = super().get_metrics(trainer, pl_module)
@@ -40,17 +69,17 @@ class TrainOnlyProgressBar(TQDMProgressBar):
 
 
 class ValMetricsCSV(pl.Callback):
-    """After each validation: one row per epoch in val_metrics.csv (val losses + sampled-molecule
-    metrics) and one summary line in the log. ``is_best`` marks the validation saved as best.ckpt.
+    """After each validation: one row in val_metrics.csv (val losses + sampled-molecule metrics)
+    and one summary line in the log. ``is_best`` is True when that validation set a new best
+    (so best.ckpt was written then); it is decided once and not changed later.
     On --resume the existing file is kept and new rows are appended."""
 
     def __init__(self, path: Path):
         self.path = path
         self.rows = []
         self.best_value = None
-        self.best_step = None
         if self.path.exists():
-            self.rows = pd.read_csv(self.path).drop(columns='is_best', errors='ignore').to_dict('records')
+            self.rows = pd.read_csv(self.path).to_dict('records')
 
     def _is_better(self, value, ckpt) -> bool:
         return self.best_value is None or (value < self.best_value if ckpt.mode == 'min' else value > self.best_value)
@@ -66,7 +95,7 @@ class ValMetricsCSV(pl.Callback):
         for r in self.rows:
             value = r.get(ckpt.monitor) if ckpt is not None else None
             if pd.notna(value) and self._is_better(value, ckpt):
-                self.best_value, self.best_step = value, r.get('step')
+                self.best_value = value
 
     def on_validation_end(self, trainer, pl_module):
         # Epoch-level values are final only here, after on_validation_epoch_end.
@@ -83,12 +112,13 @@ class ValMetricsCSV(pl.Callback):
         # strict improvement, first value counts.
         ckpt = trainer.checkpoint_callback
         value = row.get(ckpt.monitor) if ckpt is not None else None
-        if value is not None and self._is_better(value, ckpt):
-            self.best_value, self.best_step = value, row['step']
+        improved = value is not None and self._is_better(value, ckpt)
+        if improved:
+            self.best_value = value
+        row = {'epoch': row['epoch'], 'step': row['step'], 'is_best': improved,
+               **{k: v for k, v in row.items() if k not in ('epoch', 'step')}}
         self.rows.append(row)
-        df = pd.DataFrame(self.rows)
-        df.insert(2, 'is_best', df['step'] == self.best_step)
-        df.to_csv(self.path, index=False)
+        pd.DataFrame(self.rows).to_csv(self.path, index=False)
 
         summary = [f"val_fm={row['val_total_loss']:.4f}"] if 'val_total_loss' in row else []
         for k in ('frac_valid_mols', 'pb_valid'):
@@ -204,6 +234,8 @@ if __name__ == "__main__":
     # wandb 0.16.x can crash on conda pkgs with malformed dist METADATA
     wandb_settings = wandb.Settings(_save_requirements=False)
     wandb_logger = WandbLogger(config=config, settings=wandb_settings, **wandb_config)
+    # Lightning 2.1 always passes anonymous=None; wandb >= 0.19 warns about it and ignores it.
+    wandb_logger._wandb_init.pop('anonymous', None)
     # wandb_logger.experiment # not sure why this line is here...
 
     # save the config file to the run directory
@@ -235,9 +267,19 @@ if __name__ == "__main__":
         checkpoints_dir = run_dir / 'checkpoints'
     else:
         checkpoints_dir = Path('/scr') / 'checkpoints'
-    checkpoint_config = config['checkpointing']
+    checkpoint_config = dict(config['checkpointing'])
     checkpoint_config['dirpath'] = str(checkpoints_dir)
-    checkpoint_callback = pl.callbacks.ModelCheckpoint(**checkpoint_config)
+    save_last = checkpoint_config.pop('save_last', False)
+    # Two callbacks: with one, Lightning 2.1 makes last.ckpt a link to the latest top-k file,
+    # so last.ckpt (and --resume) silently falls back to the best epoch. The best callback
+    # comes first: trainer.checkpoint_callback (used by ValMetricsCSV) returns the first one.
+    checkpoint_callbacks = [pl.callbacks.ModelCheckpoint(**checkpoint_config, save_last=False)]
+    if save_last:
+        # save_top_k=0: only last.ckpt, always a real file holding the latest weights.
+        checkpoint_callbacks.append(pl.callbacks.ModelCheckpoint(
+            dirpath=checkpoint_config['dirpath'], save_top_k=0, save_last=True,
+            every_n_epochs=checkpoint_config.get('every_n_epochs'),
+            enable_version_counter=False))
 
     # create data module
     data_module: MoleculeDataModule = data_module_from_config(config)
@@ -265,7 +307,7 @@ if __name__ == "__main__":
         refresh_rate = 20
     pbar_callback = TrainOnlyProgressBar(refresh_rate=refresh_rate)
 
-    callbacks = [checkpoint_callback, pbar_callback]
+    callbacks = [*checkpoint_callbacks, pbar_callback]
     if 'ema_decay' in config['training'] and config['training']['ema_decay'] > 0:
         ema = ExponentialMovingAverage(decay=config['training']['ema_decay'])
         callbacks.append(ema)

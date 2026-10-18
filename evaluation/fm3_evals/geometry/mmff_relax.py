@@ -62,7 +62,7 @@ def main():
             continue
         per_mol.append((min(i // subset_size, args.n_subsets - 1), *out))
 
-    arr = np.array(per_mol)
+    arr = np.array(per_mol, dtype=float).reshape(-1, 3)  # (subset, dE, rmsd); empty if nothing relaxed -> NaN medians
     results = {}
     for name, col in (('med_mmff_dE_relax', 1), ('med_mmff_relax_rmsd', 2)):
         medians = np.array([np.median(arr[arr[:, 0] == s, col]) for s in range(args.n_subsets)])

@@ -52,7 +52,7 @@ fi
 echo "=============================================="
 
 # Print selected checkpoint before eval (avoid SIGPIPE under pipefail)
-python -m flowmol.model_utils.find_best_checkpoint "${MODEL_DIR}/checkpoints" --list > "${OUT_DIR}/val_best_candidates.txt"
+python -u -m flowmol.model_utils.find_best_checkpoint "${MODEL_DIR}/checkpoints" --list > "${OUT_DIR}/val_best_candidates.txt"
 head -10 "${OUT_DIR}/val_best_candidates.txt" || true
 echo "full candidate list: ${OUT_DIR}/val_best_candidates.txt"
 
@@ -62,7 +62,7 @@ if [[ "${NO_LOGGING}" != "1" ]]; then
   export WANDB_MODE WANDB_PROJECT WANDB_ENTITY
 fi
 
-python evaluation/test.py \
+python -u evaluation/test.py \
   --model_dir "${MODEL_DIR}" \
   --use_best \
   --n_mols "${N_MOLS}" \

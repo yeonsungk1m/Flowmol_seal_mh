@@ -40,7 +40,7 @@ SEED="${SEED:-0}"
 echo "host=$(hostname) job=${SLURM_JOB_ID:-local} gpus=${CUDA_VISIBLE_DEVICES:-} start=$(date)"
 echo "checkpoint=${CHECKPOINT} n_mols=${N_MOLS} timesteps=${N_TIMESTEPS} batch=${BATCH_SIZE} seed=${SEED}"
 
-python evaluation/lossnet_analysis.py ranking \
+python -u evaluation/lossnet_analysis.py ranking \
   --checkpoint "${CHECKPOINT}" \
   --n_mols "${N_MOLS}" \
   --n_timesteps "${N_TIMESTEPS}" \

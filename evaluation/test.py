@@ -15,6 +15,8 @@ import pickle
 import math
 import time
 import numpy as np
+import sys
+from tqdm import tqdm
 
 def parse_args():
     p = argparse.ArgumentParser(description='Testing Script')
@@ -120,6 +122,8 @@ if __name__ == "__main__":
 
     molecules = []
     start = time.time()
+    # Same bar as training (stdout): molecules generated / n_mols and molecules per second.
+    pbar = tqdm(total=args.n_mols, desc='Sampling', unit='mol', file=sys.stdout)
     for batch_idx in range(n_batches):
 
         n_mols_needed = args.n_mols - len(molecules)
@@ -148,6 +152,8 @@ if __name__ == "__main__":
                 )
 
         molecules.extend(batch_molecules)
+        pbar.update(len(batch_molecules))
+    pbar.close()
     end = time.time()
     sampling_time = end - start
 

@@ -173,8 +173,11 @@ class FlowMol(pl.LightningModule):
         self.build_n_atoms_dist(n_atoms_hist_file=self.n_atoms_hist_file)
 
         # create interpolant scheduler and vector field
-        self.interpolant_scheduler = InterpolantScheduler(canonical_feat_order=self.canonical_feat_order, 
-                                                          **interpolant_scheduler_config)
+        # FlowMol's schedule; other task-nets bring their own interpolants.
+        self.interpolant_scheduler = None
+        if self.tasknet == 'flowmol':
+            self.interpolant_scheduler = InterpolantScheduler(canonical_feat_order=self.canonical_feat_order,
+                                                              **interpolant_scheduler_config)
         
         # check that a valid parameterization was specified
         if self.parameterization not in ['endpoint', 'vector-field', 'dirichlet', 'ctmc']:

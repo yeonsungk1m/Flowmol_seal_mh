@@ -94,7 +94,7 @@ outputs/<jobid>/
 ├── checkpoints/
 │   ├── last.ckpt            # last epoch
 │   └── best.ckpt            # best epoch under checkpointing.monitor / mode
-├── val_metrics.csv          # one row per epoch; is_best marks the epoch saved as best.ckpt
+├── val_metrics.csv          # one row per validation; is_best: set a new best then
 ├── data/                    # generated molecules (final eval)
 │   ├── best_5k.sdf          #   5000 molecules from best.ckpt
 │   ├── best_5k_metrics.{txt,pkl}

@@ -51,7 +51,7 @@ fi
 ENERGY_DIST="${ENERGY_DIST:-data/geom_full_kekulized/energy_dist.npz}"
 if [[ "${ENERGY_DIV}" == "1" && ! -f "${ENERGY_DIST}" ]]; then
   echo "energy_dist.npz missing; building (${ENERGY_DIST})"
-  python evaluation/build_energy_dist.py \
+  python -u evaluation/build_energy_dist.py \
     --config configs/flowmol3.yml \
     --n_mols "${ENERGY_DIST_N_MOLS:-50000}" \
     --output "${ENERGY_DIST}"
@@ -76,7 +76,7 @@ echo " output    : ${OUTPUT_FILE}"
 echo " cuda_vis  : ${CUDA_VISIBLE_DEVICES:-<unset>}"
 echo "=============================================="
 
-python -m flowmol.model_utils.find_best_checkpoint "${MODEL_DIR}/checkpoints" --list > "${OUT_DIR}/${OUT_STEM}_candidates.txt"
+python -u -m flowmol.model_utils.find_best_checkpoint "${MODEL_DIR}/checkpoints" --list > "${OUT_DIR}/${OUT_STEM}_candidates.txt"
 head -10 "${OUT_DIR}/${OUT_STEM}_candidates.txt" || true
 
 EXTRA_ARGS=(--metrics --n_subsets "${N_SUBSETS}")
@@ -98,7 +98,7 @@ else
   CKPT_ARGS=(--model_dir "${MODEL_DIR}" --use_best)
 fi
 
-python evaluation/test.py \
+python -u evaluation/test.py \
   "${CKPT_ARGS[@]}" \
   --n_mols "${N_MOLS}" \
   --n_timesteps "${N_TIMESTEPS}" \

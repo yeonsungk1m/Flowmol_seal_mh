@@ -34,7 +34,7 @@ export PYTHONUNBUFFERED=1
 DATA_CONFIG="configs/data/qm9.yaml"
 # build_energy_dist.py builds the data module, which needs a full training config.
 TRAIN_CONFIG="configs/experiments/qm9/flowmol/baseline.yaml"
-read -r RAW OUT < <(python - "${DATA_CONFIG}" <<'PY'
+read -r RAW OUT < <(python -u - "${DATA_CONFIG}" <<'PY'
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))['dataset']
 print(d['raw_data_dir'].rstrip('/'), d['processed_data_dir'].rstrip('/'))
@@ -47,7 +47,7 @@ for f in gdb9.sdf gdb9.sdf.csv uncharacterized.txt; do
 done
 
 if [[ ! -f "${OUT}/train_data_processed.pt" ]]; then
-  python -u utils/process_qm9.py --config "${DATA_CONFIG}" --n_cpus 1
+  python -u -u utils/process_qm9.py --config "${DATA_CONFIG}" --n_cpus 1
 else
   echo "skip processing: ${OUT}/train_data_processed.pt exists"
 fi
@@ -58,7 +58,7 @@ fi
 
 if [[ ! -f "${OUT}/energy_dist.npz" ]]; then
   # --n_mols above the train size uses every training molecule.
-  python -u evaluation/build_energy_dist.py --config "${TRAIN_CONFIG}" --n_mols 1000000 \
+  python -u -u evaluation/build_energy_dist.py --config "${TRAIN_CONFIG}" --n_mols 1000000 \
     --output "${OUT}/energy_dist.npz"
 else
   echo "skip energy_dist: ${OUT}/energy_dist.npz exists"

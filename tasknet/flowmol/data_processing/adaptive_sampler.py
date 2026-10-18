@@ -9,11 +9,13 @@ class AdaptiveEdgeSampler(BatchSampler):
                  distributed: bool = False,
                  rank: int = None,
                  num_replicas: int = None,
+                 shuffle: bool = True,
                   ):
 
         self.dataset: MoleculeDataset = dataset
         self.edges_per_batch = edges_per_batch
         self.distributed = distributed
+        self.shuffle = shuffle
 
         if self.distributed:
             self.num_replicas = num_replicas if num_replicas is not None else torch.distributed.get_world_size()
@@ -40,7 +42,7 @@ class AdaptiveEdgeSampler(BatchSampler):
         start_idx = int(self.frac_start * len(self.dataset))
         end_idx = int(self.frac_end * len(self.dataset))
         indices = torch.arange(start_idx, end_idx)
-        self.sample_queue = indices[torch.randperm(len(indices))]
+        self.sample_queue = indices[torch.randperm(len(indices))] if self.shuffle else indices
         self.queue_idx = 0
 
     def get_next_batch(self):

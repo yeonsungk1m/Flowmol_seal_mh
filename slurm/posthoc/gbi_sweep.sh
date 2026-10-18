@@ -49,7 +49,7 @@ echo "mode=${MODE} checkpoint=${CHECKPOINT} loss_checkpoint=${LOSS_CHECKPOINT:-s
 echo "sweep_args=${SWEEP_ARGS}"
 
 # shellcheck disable=SC2086
-python evaluation/gbi_eval.py sweep \
+python -u evaluation/gbi_eval.py sweep \
   --mode "${MODE}" \
   --checkpoint "${CHECKPOINT}" \
   "${LOSS_ARGS[@]}" \

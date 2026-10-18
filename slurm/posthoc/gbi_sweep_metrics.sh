@@ -33,5 +33,5 @@ export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_TH
 : "${OUT_DIR:?OUT_DIR is required}"
 
 echo "host=$(hostname) job=${SLURM_JOB_ID:-local} start=$(date) out_dir=${OUT_DIR}"
-python evaluation/gbi_eval.py score "${OUT_DIR}" --pb_workers "${SLURM_CPUS_PER_TASK:-16}"
+python -u evaluation/gbi_eval.py score "${OUT_DIR}" --pb_workers "${SLURM_CPUS_PER_TASK:-16}"
 echo "done=$(date)"

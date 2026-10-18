@@ -64,6 +64,23 @@ def main():
         assert any(p.grad is not None for p in model.vector_field.parameters()), 'no task-net gradient'
         print('loss-net on x_hat ok, energy shape', tuple(e.shape), '-> gradient reaches the task-net')
 
+    if model.tasknet == 'megalodon':
+        # Gold molecules through the same conversion sampling uses: Megalodon format -> host graph
+        # -> SampledMolecule. Every one should come back valid; otherwise the conversion is wrong.
+        import dgl
+        from flowmol.analysis.molecule_builder import SampledMolecule
+        from flowmol.data_processing.utils import get_upper_edge_mask
+        vf = model.vector_field
+        b = vf._batch_from_graph(g)
+        gold = vf._graph_from_samples({k: b[k] for k in ('x', 'h', 'charges', 'edge_attr')},
+                                      b['batch'], b['edge_index'], g.batch_num_nodes())
+        gold.edata['ue_mask'] = get_upper_edge_mask(gold)
+        gold_mols = [SampledMolecule(g_i, model.atom_type_map, ctmc_mol=False, fake_atoms=False)
+                     for g_i in dgl.unbatch(gold.cpu())]
+        frac = model.sample_analyzer.compute_validity(gold_mols)['frac_valid_mols']
+        assert frac == 1.0, f'gold round-trip valid fraction {frac}'
+        print('gold round-trip through the sampling conversion ok: all', len(gold_mols), 'molecules valid')
+
     model.eval()
     n_atoms = model.sample_n_atoms(args.n_sample)
     mols = model.sample(n_atoms, n_timesteps=args.timesteps, device='cpu')

@@ -37,8 +37,8 @@ SEED="${SEED:-42}"
 N_TIMESTEPS="${N_TIMESTEPS:-}"
 
 python -u evaluation/test.py --model_dir "${RUN_DIR}" --use_best \
-  --n_mols 5000 --n_subsets 5 ${N_TIMESTEPS:+--n_timesteps "${N_TIMESTEPS}"} --max_batch_size 64 \
-  --metrics --energy_div --seed "${SEED}" --output_file "${RUN_DIR}/data/best_5k.sdf"
+  --n_mols 5000 --n_subsets 5 ${N_TIMESTEPS:+--n_timesteps "${N_TIMESTEPS}"} --max_batch_size 128 \
+  --metrics --reos_raw --energy_div --seed "${SEED}" --output_file "${RUN_DIR}/data/best_5k.sdf"
 
 python -u evaluation/fm3_evals/geometry/mmff_relax.py --sdf "${RUN_DIR}/data/best_5k.sdf" --n_subsets 5
 
