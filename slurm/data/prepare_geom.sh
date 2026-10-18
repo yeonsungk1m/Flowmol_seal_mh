@@ -50,7 +50,7 @@ for split in val test train; do
     continue
   fi
   echo "[${split}] start $(date)"
-  python -u -u utils/process_geom.py "${RAW}/${split}_data.pickle" --config "${CONFIG}" \
+  python -u utils/process_geom.py "${RAW}/${split}_data.pickle" --config "${CONFIG}" \
     --n_cpus "${SLURM_CPUS_PER_TASK}"
   echo "[${split}] done $(date)"
 done
@@ -58,7 +58,7 @@ done
 # MMFF energy histogram of 50,000 random training conformers (reference for energy_js_div).
 # build_energy_dist.py builds the data module, which needs a full training config.
 if [[ ! -f "${OUT}/energy_dist.npz" ]]; then
-  python -u -u evaluation/build_energy_dist.py --config configs/experiments/geom/flowmol/baseline.yaml \
+  python -u evaluation/build_energy_dist.py --config configs/experiments/geom/flowmol/baseline.yaml \
     --n_mols 50000 --output "${OUT}/energy_dist.npz"
 else
   echo "skip energy_dist: ${OUT}/energy_dist.npz exists"

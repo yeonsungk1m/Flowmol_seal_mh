@@ -18,6 +18,7 @@
 #   {train,val,test}_data_processed.pt, *_n_atoms_histogram.pt, *_marginal_dists.pt,
 #   *_valencies_kekulized.json, *_smiles.pkl, *_failure_counts.json
 #   energy_dist.npz      MMFF energy histogram of every training molecule (reference for energy_js_div)
+#   train_geometry_stats.pkl  training-set bond length / angle / torsion reference (Megalodon 3D metrics)
 # Steps whose output already exists are skipped.
 
 set -euo pipefail
@@ -47,7 +48,7 @@ for f in gdb9.sdf gdb9.sdf.csv uncharacterized.txt; do
 done
 
 if [[ ! -f "${OUT}/train_data_processed.pt" ]]; then
-  python -u -u utils/process_qm9.py --config "${DATA_CONFIG}" --n_cpus 1
+  python -u utils/process_qm9.py --config "${DATA_CONFIG}" --n_cpus 1
 else
   echo "skip processing: ${OUT}/train_data_processed.pt exists"
 fi
@@ -58,10 +59,17 @@ fi
 
 if [[ ! -f "${OUT}/energy_dist.npz" ]]; then
   # --n_mols above the train size uses every training molecule.
-  python -u -u evaluation/build_energy_dist.py --config "${TRAIN_CONFIG}" --n_mols 1000000 \
+  python -u evaluation/build_energy_dist.py --config "${TRAIN_CONFIG}" --n_mols 1000000 \
     --output "${OUT}/energy_dist.npz"
 else
   echo "skip energy_dist: ${OUT}/energy_dist.npz exists"
+fi
+
+if [[ ! -f "${OUT}/train_geometry_stats.pkl" ]]; then
+  # Megalodon 3D distributional metrics: bond length / angle / torsion reference of the training set.
+  python -u evaluation/build_geometry_stats.py --config "${TRAIN_CONFIG}" --output "${OUT}/train_geometry_stats.pkl"
+else
+  echo "skip geometry stats: ${OUT}/train_geometry_stats.pkl exists"
 fi
 
 # REOS / ring-system reference used by every evaluation. SampleAnalyzer reads it from the repo

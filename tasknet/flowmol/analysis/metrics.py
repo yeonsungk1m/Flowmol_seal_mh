@@ -56,6 +56,7 @@ class SampleAnalyzer():
         ):
 
         self.processed_data_dir = processed_data_dir
+        self._megalodon_metrics = None  # built on first use (imports Megalodon's metric code)
 
         if self.processed_data_dir is None:
             self.processed_data_dir = Path(flowmol_root()) / 'data' / dataset
@@ -101,6 +102,7 @@ class SampleAnalyzer():
                 energy_div: bool = False, 
                 functional_validity: bool = False,
                 posebusters: bool = False,
+                megalodon: bool = True,
                 ):
 
         # compute the atom-level stabiltiy of a molecule. this is the number of atoms that have valid valencies.
@@ -121,6 +123,13 @@ class SampleAnalyzer():
 
         # compute validity as determined by rdkit, and the average size of the largest fragment, and the average number of fragments
         metrics_dict = self.compute_validity(sampled_molecules, return_counts=return_counts)
+
+        # Megalodon's QM9 benchmark: standard-table stability, connected validity, geometry W1 distances
+        if megalodon and sampled_molecules:
+            if self._megalodon_metrics is None:
+                from flowmol.analysis.megalodon_metrics import MegalodonMetrics
+                self._megalodon_metrics = MegalodonMetrics(self.processed_data_dir)
+            metrics_dict.update(self._megalodon_metrics(sampled_molecules))
         # if return_counts:
         #     frac_valid_mols, avg_frag_frac, avg_num_components, n_valid, sum_frag_fracs, n_frag_fracs, sum_num_components, n_num_components = validity_result
         # else:

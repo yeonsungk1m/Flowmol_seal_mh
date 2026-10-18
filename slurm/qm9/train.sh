@@ -19,7 +19,8 @@
 # Overrides (applied on top of the config; empty = keep the config's value):
 #   SEED, EPOCHS, BATCH_SIZE, EW (energy_weight), LL (lr_loss), TRAIN_MODE, DELTA_COMBINE,
 #   DELTA_TERMS (e.g. "[rmse,bond]"), MH_TRUNK (trunk_mode), CONF_MODE, CONF_WEIGHTING, HEDGE_ETA,
-#   OBJECTIVE (megalodon fm|diffusion), BEST_METRIC / BEST_MODE (checkpointing.monitor / mode), SET ("key.path=value key.path=value"),
+#   OBJECTIVE (megalodon fm|diffusion), BEST_METRIC / BEST_MODE (checkpointing.monitor / mode),
+#   TOPK (keep and evaluate the best TOPK checkpoints), RUN_NAME (wandb.name), SET ("key.path=value key.path=value"),
 #   plus any train.py arguments after the config.
 # The merged config, with these overrides, is saved as outputs/{jobid}/config.yaml.
 
@@ -65,6 +66,11 @@ add mol_fm.seal_config.conf_hedge_eta "${HEDGE_ETA:-}"
 add megalodon.objective "${OBJECTIVE:-}"
 add checkpointing.monitor "${BEST_METRIC:-}"
 add checkpointing.mode "${BEST_MODE:-}"
+add wandb.name "${RUN_NAME:-}"
+# Keep the best TOPK checkpoints (best-epoch=NN.ckpt); evaluate.sh then scores each of them.
+if [[ -n "${TOPK:-}" && "${TOPK}" != "1" ]]; then
+  overrides+=("checkpointing.save_top_k=${TOPK}" "checkpointing.filename=best-{epoch:02d}")
+fi
 # shellcheck disable=SC2206
 [[ -n "${SET:-}" ]] && overrides+=(${SET})
 
@@ -76,5 +82,5 @@ echo "# ${CONFIG}"
 echo "${cmd[*]}"
 "${cmd[@]}"
 
-# Final eval (5000 molecules from the val-best checkpoint) into outputs/{jobid}/.
+# Final eval (5000 molecules from each of the best TOPK checkpoints) into outputs/{jobid}/.
 bash slurm/qm9/evaluate.sh "${SLURM_JOB_ID}"

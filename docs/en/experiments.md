@@ -25,6 +25,8 @@ bash slurm/qm9/submit_all.sh mega_large mh_const mh_conf      # a subset, Megalo
 DRY_RUN=1 bash slurm/qm9/submit_all.sh mega_quick             # print the sbatch lines only
 HEDGE_ETA=30 bash slurm/qm9/submit_all.sh flowmol mh_conf     # override a setting
 sbatch slurm/qm9/train.sh flowmol/mh_conf --set training.trainer_args.max_epochs=50   # one run
+bash slurm/qm9/submit_flowmol_grid.sh                        # every FlowMol + gvpgnn combination (17 jobs, top-3 checkpoints each)
+TOPK=3 bash slurm/qm9/submit_all.sh flowmol mh_const         # keep and evaluate the best 3 checkpoints
 ```
 
 One Slurm job per experiment file `configs/experiments/qm9/<tasknet>/<experiment>.yaml`.
@@ -114,6 +116,22 @@ Geometry checks (PoseBusters pass rates, all higher is better):
 | `pb_aromatic_ring_flatness`, `pb_non-aromatic_ring_non-flatness` | Ring planarity checks |
 | `pb_internal_energy` | UFF energy within 100× the mean of 50 RDKit conformers |
 | `frac_mols_stable_valence` | Every atom has a valid valence |
+
+Megalodon QM9 benchmark (Megalodon paper, Table 7), computed with Megalodon's own code
+(`tasknet/flowmol/analysis/megalodon_metrics.py`):
+
+| Column | Better | Meaning |
+|--------|--------|---------|
+| `atom_stable_std` | higher | Fraction of atoms with an allowed valence, standard EDM / MiDi table (`frac_atoms_stable` uses the training-data table, which is looser) |
+| `mol_stable_std` | higher | Fraction of molecules whose atoms are all stable, same table |
+| `valid_connected` | higher | One fragment and sanitizes with RDKit (`frac_valid_mols` only needs the largest fragment to sanitize) |
+| `bond_length_w1` | lower | Wasserstein distance of bond lengths to the training set, weighted by bond type |
+| `bond_angle_w1` | lower | Same for bond angles, weighted by central atom type |
+| `dihedral_w1` | lower | Same for torsions, weighted by central bond type (valid molecules only) |
+
+The `*_w1` columns need `train_geometry_stats.pkl` in `dataset.processed_data_dir`
+(built by `slurm/data/prepare_qm9.sh` via `evaluation/build_geometry_stats.py`); without it only
+the three 2D columns are written. All six are also logged per epoch (100 molecules) to wandb and `val_metrics.csv`.
 
 Other columns: `energy_js_div` (JS divergence of the MMFF energy distribution against the
 training set), `frac_connected`, `frac_atoms_stable`, `avg_frag_frac`,

@@ -20,6 +20,8 @@ bash slurm/qm9/submit_all.sh mega_large mh_const mh_conf      # Megalodon 일부
 DRY_RUN=1 bash slurm/qm9/submit_all.sh mega_quick             # sbatch 명령만 출력
 HEDGE_ETA=30 bash slurm/qm9/submit_all.sh flowmol mh_conf     # 설정 바꿔서 제출
 sbatch slurm/qm9/train.sh flowmol/mh_conf --set training.trainer_args.max_epochs=50   # run 하나
+bash slurm/qm9/submit_flowmol_grid.sh                        # FlowMol + gvpgnn 조합 전부 (17개, 각각 top-3 체크포인트)
+TOPK=3 bash slurm/qm9/submit_all.sh flowmol mh_const         # best 3개 체크포인트를 남기고 각각 평가
 ```
 
 실험 파일 `configs/experiments/qm9/<tasknet>/<실험>.yaml` 하나당 Slurm job이 하나씩 생깁니다. task-net은 `flowmol`(FlowMol3 고유 설정: 20 epoch, batch 128), `mega_large`, `mega_quick`(Megalodon 고유 설정: 300 epoch, batch 100, `seal3ds_mol` 환경)입니다. SEAL 실험은 task-net과 상관없이 같은 loss-net 설정(`configs/lossnet/seal_base.yaml`)을 씁니다: `type=dynamic`, `architecture=gvpgnn`, `input_mode=coords_plus_gt_ace`, `topology=complete`, `train_mode=regression`, `energy_weight=1e-3`, `lr_loss=1e-4`.
@@ -94,6 +96,19 @@ FlowMol3 논문 지표:
 | `pb_aromatic_ring_flatness`, `pb_non-aromatic_ring_non-flatness` | 고리 평면성 검사 |
 | `pb_internal_energy` | UFF 에너지가 RDKit 구조 50개 평균의 100배 이하 |
 | `frac_mols_stable_valence` | 모든 원자의 원자가가 정상 |
+
+Megalodon QM9 벤치마크(Megalodon 논문 표 7). Megalodon 원본 코드로 계산합니다(`tasknet/flowmol/analysis/megalodon_metrics.py`).
+
+| 칼럼 | 좋은 방향 | 의미 |
+|------|-----------|------|
+| `atom_stable_std` | 높을수록 | 허용된 원자가를 가진 원자 비율, 표준 EDM/MiDi 표 기준 (`frac_atoms_stable`은 더 느슨한 학습 데이터 표 기준) |
+| `mol_stable_std` | 높을수록 | 모든 원자가 안정한 분자 비율, 같은 표 기준 |
+| `valid_connected` | 높을수록 | 한 조각이고 RDKit sanitize를 통과 (`frac_valid_mols`는 가장 큰 조각만 통과하면 됨) |
+| `bond_length_w1` | 낮을수록 | 결합 길이 분포의 학습 데이터 대비 Wasserstein 거리 (결합 종류별 가중) |
+| `bond_angle_w1` | 낮을수록 | 결합각 분포의 같은 거리 (중심 원자 종류별 가중) |
+| `dihedral_w1` | 낮을수록 | 이면각 분포의 같은 거리 (중심 결합 종류별 가중, 유효 분자만) |
+
+`*_w1` 칼럼은 `dataset.processed_data_dir`의 `train_geometry_stats.pkl`이 필요합니다(`slurm/data/prepare_qm9.sh`가 `evaluation/build_geometry_stats.py`로 만듦). 이 파일이 없으면 2D 칼럼 3개만 기록됩니다. 6개 모두 epoch마다(분자 100개 기준) wandb와 `val_metrics.csv`에도 기록됩니다.
 
 그 밖의 칼럼: `energy_js_div`(학습 데이터 대비 MMFF 에너지 분포의 JS divergence), `frac_connected`, `frac_atoms_stable`, `avg_frag_frac`, `avg_num_components`, `flag_rate`, `n_relaxed`, `n_skipped_*`.
 
