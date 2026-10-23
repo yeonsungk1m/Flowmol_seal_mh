@@ -1,0 +1,4 @@
+# GEOM-Drugs | Megalodon-quick | SEAL-3DS multihead, constant head weights
+includes: [data/geom, tasknet/mega_quick, lossnet/mh_const]
+wandb:
+  name: geom_mega_quick_mh_const

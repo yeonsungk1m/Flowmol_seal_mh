@@ -1,0 +1,4 @@
+# GEOM-Drugs | Megalodon | SEAL-3DS multihead, constant head weights
+includes: [data/geom, tasknet/mega_large, lossnet/mh_const]
+wandb:
+  name: geom_mega_large_mh_const

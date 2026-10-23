@@ -1,0 +1,119 @@
+# Megalodon task-net: training recipe shared by mega_large and mega_quick.
+# Values follow tasknet/megalodon/scripts/conf/qm9/megalodon_{fm,diffusion}.yaml.
+# Class counts (atom types, charges, bonds) come from the data, not from this file.
+training:
+  batch_size: 100
+  trainer_args:
+    max_epochs: 300
+
+lr_scheduler:
+  weight_decay: 1.0e-12 # used by the loss-net Adam only (same value as FlowMol runs)
+
+mol_fm:
+  tasknet: megalodon
+  # Megalodon's loss scales live in megalodon.objectives.<objective>.loss; the host sums them as is.
+  total_loss_weights: {x: 1.0, a: 1.0, c: 1.0, e: 1.0}
+  fake_atom_p: 0.0 # FlowMol only; forced to 0 for Megalodon whatever is set
+  distort_p: 0.0   # FlowMol only; forced to 0 for Megalodon whatever is set
+
+megalodon:
+  objective: fm # fm (flow matching) | diffusion
+  ema: True # sampling and eval-mode predictions use the EMA weights (decay 0.999)
+  gradient_clip_value: 1.0 # grad-norm clip on the task-net optimizer
+  optimizer:
+    type: adamw
+    lr: 1.0e-4
+    weight_decay: 1.0e-12
+    amsgrad: True
+  lr_scheduler: # per training step
+    type: linear_warmup
+    initial_lr: 1.0e-5
+    final_lr: 1.0e-4
+    num_warmup_steps: 1000
+
+  dynamics: # set by mega_large.yaml / mega_quick.yaml
+    model_name:
+    model_args: {}
+
+  use_self_conditioning: True # x_t -> x'_1 -> x_1; the loss-net scores x_1
+  self_conditioning_prob: 0.5 # training: probability a step takes the self-conditioned path (Megalodon: 0.5)
+  self_conditioning:
+    name: base
+    variables:
+      - {variable_name: h, hidden_dims: 64, fuse_softmax: True, vector: False, clamp_min: null, clamp_max: null}
+      - {variable_name: charges, hidden_dims: 64, fuse_softmax: True, vector: False, clamp_min: null, clamp_max: null}
+      - {variable_name: edge_attr, hidden_dims: 64, fuse_softmax: True, vector: False, clamp_min: null, clamp_max: null}
+      - {variable_name: x, hidden_dims: 32, fuse_softmax: False, vector: True, clamp_min: -100, clamp_max: 100}
+
+  objectives:
+    fm: # megalodon_fm.yaml
+      loss:
+        use_loss_clamps: True
+        loss_clamp_epoch_threshold: 10
+        loss_clamps: {x: 1.0, edge_attr: 0.1, h: 1.0, charges: 0.1}
+        variables:
+          - {variable_name: x, loss_scale: 1.0, aggregate: mean, continuous: True, use_distance: null, distance_scale: 0}
+          - {variable_name: h, loss_scale: 0.2, aggregate: mean, continuous: False}
+          - {variable_name: edge_attr, loss_scale: 1.0, aggregate: mean, continuous: False}
+          - {variable_name: charges, loss_scale: 0.2, aggregate: mean, continuous: False}
+      interpolant:
+        timesteps: 100 # sampling steps
+        time_type: continuous
+        scheduler_type: linear
+        sample_time_method: beta
+        sample_time_discretization: log
+        sample_time_mean: 0
+        sample_time_scale: 0.81
+        global_variable_name: h
+        min_t: 1.0e-5
+        variables:
+          - variable_name: x
+            interpolant_type: continuous_flow_matching
+            optimal_transport: equivariant_ot
+            prior_type: gaussian
+            timesteps: 100
+            scheduler_type: linear
+            scheduler_cut: False
+            time_type: continuous
+            min_t: 1.0e-5
+            com_free: True
+            noise_sigma: 0.2
+            inference_noise_sigma: 0.0
+          - {variable_name: h, interpolant_type: discrete_flow_matching, prior_type: uniform, timesteps: 100,
+             scheduler_type: linear, scheduler_cut: False, time_type: continuous, min_t: 1.0e-5}
+          - {variable_name: edge_attr, interpolant_type: discrete_flow_matching, prior_type: uniform, timesteps: 100,
+             scheduler_type: linear, scheduler_cut: False, time_type: continuous, min_t: 1.0e-5}
+          - {variable_name: charges, interpolant_type: discrete_flow_matching, prior_type: uniform, timesteps: 100,
+             scheduler_type: linear, scheduler_cut: False, time_type: continuous, min_t: 1.0e-5,
+             concat: h, offset: 2}
+
+    diffusion: # megalodon_diffusion.yaml; custom priors = training-set marginals from data/qm9
+      loss:
+        use_loss_clamps: True
+        loss_clamp_epoch_threshold: 10
+        loss_clamps: {x: 1.0, edge_attr: 0.1, h: 1.0, charges: 0.1}
+        variables:
+          - {variable_name: x, loss_scale: 3.0, aggregate: mean, continuous: True, use_distance: null, distance_scale: null}
+          - {variable_name: h, loss_scale: 1.0, aggregate: mean, continuous: False}
+          - {variable_name: edge_attr, loss_scale: 2.0, aggregate: mean, continuous: False}
+          - {variable_name: charges, loss_scale: 1.0, aggregate: mean, continuous: False}
+      interpolant:
+        timesteps: 500 # discrete-time diffusion samples on this grid only
+        time_type: discrete
+        scheduler_type: cosine_adaptive
+        sample_time_method: uniform
+        sample_time_mean: 0
+        sample_time_scale: 0.81
+        global_variable_name: h
+        min_t: 0
+        variables:
+          - {variable_name: x, interpolant_type: continuous_diffusion, diffusion_type: vdm, prior_type: gaussian,
+             timesteps: 500, scheduler_type: cosine_adaptive, scheduler_cut: False, time_type: discrete,
+             nu: 2.5, com_free: True}
+          - {variable_name: h, interpolant_type: discrete_diffusion, prior_type: custom, timesteps: 500,
+             scheduler_type: cosine_adaptive, scheduler_cut: False, time_type: discrete, nu: 1.0}
+          - {variable_name: edge_attr, interpolant_type: discrete_diffusion, prior_type: custom, timesteps: 500,
+             scheduler_type: cosine_adaptive, scheduler_cut: False, time_type: discrete, nu: 1.5}
+          - {variable_name: charges, interpolant_type: discrete_diffusion, prior_type: custom, timesteps: 500,
+             scheduler_type: cosine_adaptive, scheduler_cut: False, time_type: discrete, nu: 1.0,
+             concat: h, offset: 2}

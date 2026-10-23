@@ -1,0 +1,4 @@
+# QM9 | Megalodon-quick | SEAL-3DS Multi-Lossnet (one encoder per head)
+includes: [data/qm9, tasknet/mega_quick, lossnet/multi_lossnet]
+wandb:
+  name: qm9_mega_quick_multi_lossnet

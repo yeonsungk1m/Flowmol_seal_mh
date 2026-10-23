@@ -1,0 +1,4 @@
+# QM9 | Megalodon-quick | SEAL-3DS multihead + Hedge confidence weights
+includes: [data/qm9, tasknet/mega_quick, lossnet/mh_conf]
+wandb:
+  name: qm9_mega_quick_mh_conf

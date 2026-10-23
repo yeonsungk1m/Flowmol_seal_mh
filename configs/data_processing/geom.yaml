@@ -1,0 +1,13 @@
+# GEOM-Drugs preprocessing (utils/process_geom.py). Same dataset values as the official
+# FlowMol configs/configs_dataprocessing/geom_full_kekulized.yaml; only the paths differ.
+# Only `dataset` and `mol_fm.explicit_aromaticity` are read; training configs come later.
+dataset:
+  raw_data_dir: /data/bioai/data_kdh/molecule/geom_raw/ # MiDi {train,val,test}_data.pickle, slurm/data/download.sh
+  processed_data_dir: /data/bioai/data_kdh/molecule/geom_flowmol/ # built by slurm/data/prepare_geom.sh
+  atom_map: ['C', 'H', 'N', 'O', 'F', 'P', 'S', 'Cl', 'Br', 'I']
+  dataset_name: geom
+  dataset_size: # empty: whole dataset
+  confs_per_mol: # empty: every conformer (official setting)
+
+mol_fm:
+  explicit_aromaticity: false # kekulized bonds: none / single / double / triple

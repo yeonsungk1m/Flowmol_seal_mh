@@ -1,0 +1,7 @@
+# One energy; target = coordinate RMSD to the gold pose.
+includes: [lossnet/seal_base]
+mol_fm:
+  seal_config:
+    loss_head_mode: scalar
+    margin_delta_mode: rmse
+    delta_combine: 'off'

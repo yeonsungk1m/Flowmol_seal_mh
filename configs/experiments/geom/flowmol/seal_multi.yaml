@@ -1,0 +1,4 @@
+# GEOM-Drugs | FlowMol3 | SEAL-3DS multiple constraints merged into one target
+includes: [data/geom, tasknet/flowmol, lossnet/seal_multi]
+wandb:
+  name: geom_flowmol_seal_multi

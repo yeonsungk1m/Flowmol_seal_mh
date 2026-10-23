@@ -1,0 +1,4 @@
+# QM9 | Megalodon-quick | SEAL-3DS single constraint (RMSD)
+includes: [data/qm9, tasknet/mega_quick, lossnet/seal_single]
+wandb:
+  name: qm9_mega_quick_seal_single

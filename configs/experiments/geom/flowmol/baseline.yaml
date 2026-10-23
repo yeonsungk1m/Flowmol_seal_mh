@@ -1,0 +1,4 @@
+# GEOM-Drugs | FlowMol3 | no loss-net
+includes: [data/geom, tasknet/flowmol, lossnet/none]
+wandb:
+  name: geom_flowmol_baseline

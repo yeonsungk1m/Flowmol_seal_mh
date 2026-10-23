@@ -1,0 +1,7 @@
+# As mh_const, with head weights from Hedge confidence (task-net and loss-net weights).
+includes: [lossnet/mh_const]
+mol_fm:
+  seal_config:
+    conf_mode: both
+    conf_weighting: hedge
+    conf_hedge_eta: 0.1

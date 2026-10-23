@@ -1,0 +1,4 @@
+# GEOM-Drugs | Megalodon | SEAL-3DS multihead + Hedge confidence weights
+includes: [data/geom, tasknet/mega_large, lossnet/mh_conf]
+wandb:
+  name: geom_mega_large_mh_conf

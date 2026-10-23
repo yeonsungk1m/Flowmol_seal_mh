@@ -1,0 +1,4 @@
+# No loss-net: task-net trained with its own loss only.
+mol_fm:
+  seal_config:
+    type: baseline

@@ -1,0 +1,65 @@
+# QM9 data, per-epoch evaluation, checkpointing and logging. Shared by every task-net.
+training:
+  output_dir: outputs/
+  num_workers: 2
+  ema_decay: 0
+  max_num_edges: # empty: fixed batch_size (AdaptiveEdgeSampler's epoch length assumes GEOM-sized molecules)
+  trainer_args:
+    accelerator: gpu
+    devices: 1
+    num_nodes: 1
+    accumulate_grad_batches: 1
+    limit_val_batches: 0.25 # fraction of the val split used per validation (not shuffled: the same molecules every time)
+  evaluation:
+    mols_to_sample: 100 # molecules sampled and scored after each training epoch
+    sample_interval: 1.0 # epochs between sampling rounds; <= 0 turns it off
+    val_loss_interval: 1.0 # fraction of an epoch between validation runs
+
+wandb:
+  project: flowmol
+  entity: SEAL-multi_head
+  group:
+  name: qm9
+  mode: online # disabled | online | offline
+
+dataset:
+  raw_data_dir: /data/bioai/data_kdh/molecule/qm9_raw/ # gdb9, downloaded by slurm/data/download.sh
+  processed_data_dir: /data/bioai/data_kdh/molecule/qm9_flowmol/ # built by slurm/data/prepare_qm9.sh
+  atom_map: ['C', 'H', 'N', 'O', 'F']
+  dataset_name: qm9
+  dataset_size: # empty: whole dataset
+
+checkpointing: # outputs/{jobid}/checkpoints/: last.ckpt and best.ckpt
+  save_last: True
+  save_top_k: 1
+  filename: best
+  enable_version_counter: False # overwrite best.ckpt instead of writing best-v1.ckpt
+  # Metric that picks "best" (used by the final eval). Any value logged at validation, e.g.
+  #   val_total_loss (min): task-net validation loss
+  #   frac_valid_mols, pb_valid, frac_mols_stable_valence (max): metrics of the per-epoch sampled molecules
+  monitor: 'val_total_loss'
+  mode: min # min | max
+  every_n_epochs: 1
+
+mol_fm:
+  explicit_aromaticity: false # kekulized bonds: none / single / double / triple
+  # Prior sampled by the data module for every graph. FlowMol uses it; Megalodon samples its own.
+  prior_config:
+    x:
+      align: True
+      type: 'centered-normal'
+      kwargs: {std: 1.0}
+    a:
+      align: False
+      type: 'ctmc'
+      kwargs: {}
+    c:
+      align: False
+      type: 'ctmc'
+      kwargs: {}
+    e:
+      align: False
+      type: 'ctmc'
+      kwargs: {}
+  seal_config:
+    type: baseline # set by configs/lossnet/*

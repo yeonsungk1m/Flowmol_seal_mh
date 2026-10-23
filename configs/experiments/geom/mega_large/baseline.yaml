@@ -1,0 +1,4 @@
+# GEOM-Drugs | Megalodon | no loss-net
+includes: [data/geom, tasknet/mega_large, lossnet/none]
+wandb:
+  name: geom_mega_large_baseline

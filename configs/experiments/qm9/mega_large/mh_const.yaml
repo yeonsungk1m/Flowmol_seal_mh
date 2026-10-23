@@ -1,0 +1,4 @@
+# QM9 | Megalodon | SEAL-3DS multihead, constant head weights
+includes: [data/qm9, tasknet/mega_large, lossnet/mh_const]
+wandb:
+  name: qm9_mega_large_mh_const

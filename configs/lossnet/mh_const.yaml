@@ -1,0 +1,7 @@
+# One energy head per term (rmse, bond, dihedral) on a shared encoder; head weights fixed at 1.
+includes: [lossnet/seal_base]
+mol_fm:
+  seal_config:
+    loss_head_mode: multihead
+    trunk_mode: shared
+    conf_mode: 'off'

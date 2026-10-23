@@ -1,0 +1,4 @@
+# QM9 | FlowMol3 | SEAL-3DS multihead, constant head weights
+includes: [data/qm9, tasknet/flowmol, lossnet/mh_const]
+wandb:
+  name: qm9_flowmol_mh_const
