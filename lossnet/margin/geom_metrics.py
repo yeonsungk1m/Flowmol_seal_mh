@@ -25,8 +25,6 @@ from typing import Dict, List, Optional, Sequence, Tuple
 import dgl
 import torch
 
-from flowmol.data_processing.utils import get_upper_edge_mask
-
 # Fallback VdW radii in Angstrom, used when RDKit is unavailable.
 _FALLBACK_VDW = {
     "H": 1.2, "C": 1.7, "N": 1.6, "O": 1.55, "F": 1.5, "P": 1.95,
@@ -100,6 +98,10 @@ class GeometryIndex:
 
 def _gt_bonds(g: dgl.DGLGraph) -> Tuple[torch.Tensor, torch.Tensor]:
     """Unique GT bonds (upper triangle, bond order != 0) as global node ids."""
+    # Resolve the task-net helper only when needed; importing it at module load
+    # creates a cycle through flowmol -> lossnet.loss -> geom_metrics.
+    from flowmol.data_processing.utils import get_upper_edge_mask
+
     upper = get_upper_edge_mask(g)
     e = g.edata["e_1_true"]
     is_bond = e.argmax(dim=-1) != 0
