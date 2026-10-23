@@ -1,0 +1,3 @@
+includes: [data/qm9, tasknet/flowmol, lossnet/seal_single_logsumexp_ema]
+wandb:
+  name: qm9_flowmol_seal_single_logsumexp_ema_t001

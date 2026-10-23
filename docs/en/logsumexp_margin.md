@@ -62,3 +62,45 @@ temperatures, half-precision extremes, and unchanged linear/normalized modes.
 Legacy local `test_combined_margin.py` targets the previous package layout and
 is not part of this change. No datasets, checkpoints, logs, or local experiment
 outputs are required in the commit.
+
+## EMA-normalized variant
+
+Use `seal_single_logsumexp_ema` to divide each component by its running mean
+before applying weights and log-sum-exp:
+
+```text
+mu_i <- 0.99 * mu_i + 0.01 * max(mean_batch(v_i), 0.001)
+delta = T * logsumexp([w_i * (v_i / max(mu_i, 0.001)) / T])
+```
+
+Scales are initialized from the first training batch, including zeros, with a
+0.001 floor. They are detached buffers saved in checkpoints. Validation does
+not update them; sanity validation before training uses temporary unit scales.
+One-GPU runs use local batch means; this does not add distributed synchronization.
+
+The components become dimensionless and comparable in typical magnitude, though
+they need not contribute equally for every molecule. Normalization and aggregation
+use float32. There is no averaging or subsequent RMSE rescaling. The nonzero
+`T*log(3)` target at zero error is retained.
+
+`delta_lse_normalization` defaults to `none`, preserving the raw path for old
+configs. The new loss-net piece sets it to `ema`. It inherits `T=0.01` to compare
+normalization at the same temperature; temperature tuning is still needed because
+normalization changes input and target scales. The scalar hinge and generator
+objectives remain unchanged.
+
+```bash
+sbatch slurm/qm9/train.sh flowmol/seal_single_logsumexp_ema
+```
+
+The standalone launcher also accepts the new variant:
+
+```bash
+LSE_NORMALIZATION=ema CUDA_VISIBLE_DEVICES=0 bash scripts/train_qm9_single_margin_lse.sh
+```
+
+Diagnostics include raw `delta_term_*`, scales `delta_mu_*`, normalized
+`delta_normalized_*`, and `delta_contribution_*` (mean softmax share of each
+weighted term within log-sum-exp). These show whether any component still
+dominates. Tests cover unit-rescaling invariance when floors are inactive,
+EMA updates, validation freezing, and normalization-buffer restoration.

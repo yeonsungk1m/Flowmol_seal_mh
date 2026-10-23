@@ -11,6 +11,7 @@ steps.
   gate    hats = v / mu; w = softmax(MLP(stopgrad(hats)));   delta = sum w_i * hats_i
   attn    hats = v / mu; w = softmax(SelfAttn(stopgrad(hats))); delta = sum w_i * hats_i
   logsumexp  delta = T * logsumexp([w_i * v_i / T]) (raw terms, as in pose)
+             optionally replace v_i with v_i / EMA(v_i) before weighting
 
 Mixer weights see detached inputs, so the mixer shapes the margin target without
 being able to shrink it to avoid the hinge.
@@ -125,6 +126,7 @@ class DeltaComposer(nn.Module):
         attn_dim: int = 32,
         init_floor: float = 1e-3,
         temperature: float = 1.0,
+        lse_normalization: str = "none",
     ):
         super().__init__()
         terms = tuple(terms)
@@ -150,6 +152,16 @@ class DeltaComposer(nn.Module):
         self.temperature = float(temperature)
         if not math.isfinite(self.temperature) or self.temperature <= 0:
             raise ValueError("temperature must be finite and strictly positive")
+        self.lse_normalization = str(lse_normalization).lower()
+        if self.lse_normalization not in ("none", "ema"):
+            raise ValueError("lse_normalization must be none or ema")
+        if self.lse_normalization == "ema":
+            if self.combine != "logsumexp":
+                raise ValueError("lse_normalization=ema requires combine=logsumexp")
+            if not math.isfinite(self.ema_momentum) or not 0 <= self.ema_momentum < 1:
+                raise ValueError("EMA momentum must be finite and in [0, 1)")
+            if not math.isfinite(self.init_floor) or self.init_floor <= 0:
+                raise ValueError("EMA scale floor must be finite and positive")
 
         if weights is None:
             weights = [1.0] * len(terms)
@@ -171,7 +183,9 @@ class DeltaComposer(nn.Module):
 
     @property
     def needs_normalization(self) -> bool:
-        return self.combine in ("norm", "gate", "attn")
+        return self.combine in ("norm", "gate", "attn") or (
+            self.combine == "logsumexp" and self.lse_normalization == "ema"
+        )
 
     @property
     def is_initialized(self) -> bool:
@@ -208,8 +222,12 @@ class DeltaComposer(nn.Module):
         update_stats: bool = True,
     ) -> torch.Tensor:
         v = self._stack(values)  # (B, n)
+        if self.combine == "logsumexp":
+            v = v.float()  # Normalize and aggregate half inputs in float32.
         if self.needs_normalization:
-            if not self.is_initialized:
+            if not self.is_initialized and (
+                self.combine != "logsumexp" or (update_stats and self.training)
+            ):
                 self.init_running_mean(values)
             if update_stats and self.training:
                 self._update_running_mean(v)
@@ -220,9 +238,9 @@ class DeltaComposer(nn.Module):
 
         w = self.weights.to(v.dtype)
         if self.combine == "logsumexp":
-            # Pose convention: raw weighted components, no normalization,
+            # Optional EMA scaling precedes weighting and log-sum-exp. No
             # averaging, RMSE rescaling, or subtraction of T*log(K).
-            weighted = v.float() * self.weights.float()
+            weighted = hats.float() * self.weights.float()
             delta = self.temperature * torch.logsumexp(
                 weighted / self.temperature, dim=-1
             )
@@ -239,10 +257,16 @@ class DeltaComposer(nn.Module):
             with torch.no_grad():
                 if self.combine == "logsumexp":
                     stats["delta_temperature"] = self.temperature
+                    stats["delta_lse_normalized"] = float(self.lse_normalization == "ema")
                 for i, name in enumerate(self.terms):
                     stats[f"delta_term_{name}"] = float(v[:, i].mean())
                     stats[f"delta_mu_{name}"] = float(self.running_mean[i])
                     stats[f"delta_w_{name}"] = float(mix[..., i].mean())
+                    if self.combine == "logsumexp":
+                        stats[f"delta_normalized_{name}"] = float(hats[:, i].mean())
+                        stats[f"delta_contribution_{name}"] = float(
+                            (weighted / self.temperature).softmax(dim=-1)[:, i].mean()
+                        )
             self.last_stats = stats
         return delta
 
@@ -263,4 +287,5 @@ def build_delta_composer(cfg: dict) -> Optional[DeltaComposer]:
         gate_hidden=int(cfg.get("delta_gate_hidden", 32)),
         attn_dim=int(cfg.get("delta_attn_dim", 32)),
         temperature=float(cfg.get("delta_temperature", 1.0)),
+        lse_normalization=cfg.get("delta_lse_normalization", "none"),
     )

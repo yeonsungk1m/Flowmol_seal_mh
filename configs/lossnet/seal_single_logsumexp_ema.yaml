@@ -1,0 +1,6 @@
+# Same scalar hinge experiment and temperature as raw LSE; add per-term EMA scaling.
+includes: [lossnet/seal_single_logsumexp]
+mol_fm:
+  seal_config:
+    delta_lse_normalization: ema
+    delta_ema_momentum: 0.99
