@@ -1,0 +1,15 @@
+# One scalar energy; raw log-sum-exp coordinate/bond/angle hinge margin.
+includes: [lossnet/seal_base]
+mol_fm:
+  seal_config:
+    loss_head_mode: scalar
+    train_mode: margin
+    margin_base_mode: hinge
+    margin_ratio: 1.0
+    margin_delta_mode: rmse
+    delta_combine: logsumexp
+    delta_terms: [rmse, bond, angle]
+    delta_weights: [1.0, 1.0, 1.0]
+    delta_temperature: 0.01
+    margin_negative_modes: none
+    conf_mode: 'off'

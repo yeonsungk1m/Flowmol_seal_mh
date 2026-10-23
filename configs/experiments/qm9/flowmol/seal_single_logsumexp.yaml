@@ -1,0 +1,4 @@
+# QM9 | FlowMol3 | one scalar RMSE/bond/angle log-sum-exp margin.
+includes: [data/qm9, tasknet/flowmol, lossnet/seal_single_logsumexp]
+wandb:
+  name: qm9_flowmol_seal_single_logsumexp_t001

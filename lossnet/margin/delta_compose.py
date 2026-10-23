@@ -1,7 +1,7 @@
 """Combine geometry deltas into one margin delta (scalar-head path).
 
 Terms live on different scales (RMSE and bond length in Angstrom, dihedral in
-radians), so every mode except ``linear`` divides each term by a running mean
+radians), so norm/gate/attn divide each term by a running mean
 before mixing. The running means are seeded from real batches rather than 1.0;
 starting at 1.0 would let the radian term dominate for the first few hundred
 steps.
@@ -10,6 +10,7 @@ steps.
   norm    delta = sum_i w_i * (v_i / mu_i)
   gate    hats = v / mu; w = softmax(MLP(stopgrad(hats)));   delta = sum w_i * hats_i
   attn    hats = v / mu; w = softmax(SelfAttn(stopgrad(hats))); delta = sum w_i * hats_i
+  logsumexp  delta = T * logsumexp([w_i * v_i / T]) (raw terms, as in pose)
 
 Mixer weights see detached inputs, so the mixer shapes the margin target without
 being able to shrink it to avoid the hinge.
@@ -18,6 +19,7 @@ being able to shrink it to avoid the hinge.
 from __future__ import annotations
 
 from typing import Dict, Optional, Sequence, Tuple
+import math
 
 import torch
 import torch.nn as nn
@@ -26,7 +28,7 @@ import torch.nn.functional as F
 from lossnet.margin.geom_metrics import GeometryIndex, geometry_terms
 from lossnet.margin.rmse import molecule_rmse
 
-VALID_COMBINE_MODES = ("linear", "norm", "gate", "attn")
+VALID_COMBINE_MODES = ("linear", "norm", "gate", "attn", "logsumexp")
 VALID_DELTA_TERMS = ("rmse", "bond", "angle", "dihedral", "clash")
 DEFAULT_DELTA_TERMS = ("rmse", "bond", "dihedral")
 
@@ -122,6 +124,7 @@ class DeltaComposer(nn.Module):
         gate_hidden: int = 32,
         attn_dim: int = 32,
         init_floor: float = 1e-3,
+        temperature: float = 1.0,
     ):
         super().__init__()
         terms = tuple(terms)
@@ -144,6 +147,9 @@ class DeltaComposer(nn.Module):
         self.combine = combine
         self.ema_momentum = float(ema_momentum)
         self.init_floor = float(init_floor)
+        self.temperature = float(temperature)
+        if not math.isfinite(self.temperature) or self.temperature <= 0:
+            raise ValueError("temperature must be finite and strictly positive")
 
         if weights is None:
             weights = [1.0] * len(terms)
@@ -213,7 +219,15 @@ class DeltaComposer(nn.Module):
             hats = v
 
         w = self.weights.to(v.dtype)
-        if self.mixer is None:
+        if self.combine == "logsumexp":
+            # Pose convention: raw weighted components, no normalization,
+            # averaging, RMSE rescaling, or subtraction of T*log(K).
+            weighted = v.float() * self.weights.float()
+            delta = self.temperature * torch.logsumexp(
+                weighted / self.temperature, dim=-1
+            )
+            mix = self.weights.detach().expand_as(v)
+        elif self.mixer is None:
             delta = (hats * w).sum(dim=-1)
             mix = w.detach().expand_as(hats)
         else:
@@ -223,6 +237,8 @@ class DeltaComposer(nn.Module):
         if update_stats:
             stats: Dict[str, float] = {}
             with torch.no_grad():
+                if self.combine == "logsumexp":
+                    stats["delta_temperature"] = self.temperature
                 for i, name in enumerate(self.terms):
                     stats[f"delta_term_{name}"] = float(v[:, i].mean())
                     stats[f"delta_mu_{name}"] = float(self.running_mean[i])
@@ -246,4 +262,5 @@ def build_delta_composer(cfg: dict) -> Optional[DeltaComposer]:
         ema_momentum=float(cfg.get("delta_ema_momentum", 0.99)),
         gate_hidden=int(cfg.get("delta_gate_hidden", 32)),
         attn_dim=int(cfg.get("delta_attn_dim", 32)),
+        temperature=float(cfg.get("delta_temperature", 1.0)),
     )
