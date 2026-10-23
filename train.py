@@ -28,6 +28,49 @@ from flowmol.model_utils.sweep_config import merge_config_and_args, register_hyp
 from flowmol.model_utils.load import read_config_file, model_from_config, data_module_from_config, apply_overrides, tasknet_name, config_pieces
 from flowmol.utils.ema import ExponentialMovingAverage
 
+
+class RealLastCheckpoint(pl.callbacks.ModelCheckpoint):
+    """Always write last.ckpt as a real file holding the newest state.
+
+    PL 2.1 symlinks last.ckpt to the newest top-k file, so it goes stale while the
+    monitored metric is not improving, and after a resume it can turn last.ckpt
+    into a link to itself, deleting the only copy of the latest state. Writing
+    to a temp file and renaming also replaces an old symlink instead of writing
+    through it into a top-k file.
+    """
+
+    def _save_last_checkpoint(self, trainer, monitor_candidates):
+        if not self.save_last:
+            return
+        filepath = self.format_checkpoint_name(monitor_candidates, self.CHECKPOINT_NAME_LAST)
+        tmp_path = filepath + '.tmp'
+        self.last_model_path = filepath
+        trainer.save_checkpoint(tmp_path, self.save_weights_only)
+        if trainer.is_global_zero:
+            os.replace(tmp_path, filepath)
+        trainer.strategy.barrier()
+        self._last_global_step_saved = trainer.global_step
+        self._last_checkpoint_saved = filepath
+
+
+def newest_checkpoint(ckpt_dir: Path) -> Path:
+    """Readable checkpoint with the highest global_step (broken links and partial files are skipped)."""
+    import torch
+    best, best_step = None, -1
+    for path in sorted(ckpt_dir.glob('*.ckpt')):
+        try:
+            step = int(torch.load(path, map_location='cpu', weights_only=False)['global_step'])
+        except Exception as exc:
+            print(f'resume: skipping unreadable checkpoint {path.name}: {exc}')
+            continue
+        if step > best_step or (step == best_step and path.name == 'last.ckpt'):
+            best, best_step = path, step
+    if best is None:
+        raise FileNotFoundError(f'no readable checkpoint in {ckpt_dir}')
+    print(f'resume: using {best.name} (global_step={best_step})')
+    return best
+
+
 # float32 matmul stays at full precision ("highest"); drop Lightning's suggestion to lower it.
 logging.getLogger('lightning_utilities.core.rank_zero').addFilter(
     lambda record: 'set_float32_matmul_precision' not in record.getMessage())
@@ -161,7 +204,7 @@ if __name__ == "__main__":
             # we are resuming from a run directory
             # get the config file from the run directory
             run_dir = args.resume
-            ckpt_file = str(run_dir / 'checkpoints' / 'last.ckpt')
+            ckpt_file = str(newest_checkpoint(run_dir / 'checkpoints'))
         elif args.resume.is_file():
             run_dir = args.resume.parent.parent
             ckpt_file = str(args.resume)
@@ -269,17 +312,9 @@ if __name__ == "__main__":
         checkpoints_dir = Path('/scr') / 'checkpoints'
     checkpoint_config = dict(config['checkpointing'])
     checkpoint_config['dirpath'] = str(checkpoints_dir)
-    save_last = checkpoint_config.pop('save_last', False)
-    # Two callbacks: with one, Lightning 2.1 makes last.ckpt a link to the latest top-k file,
-    # so last.ckpt (and --resume) silently falls back to the best epoch. The best callback
-    # comes first: trainer.checkpoint_callback (used by ValMetricsCSV) returns the first one.
-    checkpoint_callbacks = [pl.callbacks.ModelCheckpoint(**checkpoint_config, save_last=False)]
-    if save_last:
-        # save_top_k=0: only last.ckpt, always a real file holding the latest weights.
-        checkpoint_callbacks.append(pl.callbacks.ModelCheckpoint(
-            dirpath=checkpoint_config['dirpath'], save_top_k=0, save_last=True,
-            every_n_epochs=checkpoint_config.get('every_n_epochs'),
-            enable_version_counter=False))
+    # One callback. RealLastCheckpoint writes last.ckpt as a real file, so it does not
+    # become a symlink to the latest top-k checkpoint.
+    checkpoint_callbacks = [RealLastCheckpoint(**checkpoint_config)]
 
     # create data module
     data_module: MoleculeDataModule = data_module_from_config(config)
