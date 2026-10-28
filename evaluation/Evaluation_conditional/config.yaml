@@ -1,0 +1,95 @@
+# Conditional generation on the MiDi val+test graphs that also sit in the
+# Torsional Diffusion test set. Runnable graphs: val 97, test 91.
+# Gold coordinates are the 19,629 Torsional Diffusion conformers, aligned to
+# each graph's atom order. Generation does not read those coordinates.
+
+experiment_name: conditional_generation
+output_dir: evaluation/Evaluation_conditional/results
+
+dataset:
+  processed_data_dir: data/geom_full_kekulized
+  split: test
+  train_smiles: data/geom_full_kekulized/train_data_smiles.pkl
+  val_smiles: data/geom_full_kekulized/val_data_smiles.pkl
+  test_smiles: data/geom_full_kekulized/test_data_smiles.pkl
+  atom_map: [C, H, N, O, F, P, S, Cl, Br, I]
+  gold_source: torsion
+  gold_cache: evaluation/Evaluation_conditional/gold/molecules.pt
+  expect_counts:
+    val: 97
+    test: 91
+    conformers: 19629
+
+selection:
+  seed: 0
+  n_molecules: 188
+  molecule_list: evaluation/conditional_conformer/conditional_generation.csv
+  conformer_count_mode: listed
+  conformers_per_molecule: 10
+  min_gold_conformers: 2
+  max_atoms: null
+
+sampling:
+  conditioning_mode: conditional_path
+  n_timesteps: 250
+  batch_size: 4
+  device: auto
+
+runs:
+  - name: baseline
+    label: Baseline
+    color: "#d62728"
+    marker: o
+    checkpoint: evaluation/conditional_conformer/checkpoints/flowmol3_official/last_v31.ckpt
+  - name: seal
+    label: SEAL-3DS
+    color: "#1f77b4"
+    marker: s
+    checkpoint: runs/runs_fm3/fm3_seal_single_reg_ll1e-4_ew1e-3_6lluffar/checkpoints/epoch=9-step=1572882.ckpt
+
+compare:
+  reference: baseline
+  other: seal
+
+analyses:
+  metrics: true
+  rmsd_bins: true
+  gbi: true
+
+metrics:
+  rmsd_threshold: 0.75
+  rmsd_mode: symmetry
+  heavy_atoms_only: true
+  max_symmetry_matches: 10000
+  ci_z: 1.96
+  min_bin_samples: 5
+  clash_scale: 0.8
+  clash_min_graph_distance: 4
+  compute_strain: false
+  strain_max_iters: 200
+
+rmsd_bins:
+  widths: [0.3, 0.5, 1.0]
+  max_rmsd: 4.0
+
+gbi:
+  runs: [baseline, seal]
+  num_iters: 5
+  eps: 0.1
+  batch_size: 4
+  device: auto
+  rmsd_mode: null
+
+plot:
+  dpi: 200
+  annotate_small_bins: true
+
+smoke:
+  n_molecules: 2
+  conformers_per_molecule: 2
+  n_timesteps: 4
+  batch_size: 2
+  rmsd_mode: kabsch
+  gold_source: processed
+  gbi: false
+  gbi_iters: 1

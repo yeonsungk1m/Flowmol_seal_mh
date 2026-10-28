@@ -1,0 +1,3 @@
+results/
+gold/*.pt
+gold/*.pt.tmp
