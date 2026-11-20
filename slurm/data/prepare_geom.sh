@@ -17,6 +17,7 @@
 #   {split}_data_processed.pt, _n_atoms_histogram.pt, _marginal_dists.pt, _valencies_kekulized.json,
 #   _smiles.pkl, _failure_counts.json
 #   energy_dist.npz      MMFF energy histogram of 50,000 training conformers (reference for energy_js_div)
+#   test_geometry_stats.pkl  test-split bond length / angle / torsion reference (Megalodon 3D metrics)
 # val and test run first so a problem shows up before the 6.9 GB train split. Finished steps are skipped.
 
 set -euo pipefail
@@ -62,6 +63,14 @@ if [[ ! -f "${OUT}/energy_dist.npz" ]]; then
     --n_mols 50000 --output "${OUT}/energy_dist.npz"
 else
   echo "skip energy_dist: ${OUT}/energy_dist.npz exists"
+fi
+
+if [[ ! -f "${OUT}/test_geometry_stats.pkl" ]]; then
+  # Megalodon 3D distributional metrics: bond length / angle / torsion reference of the test split.
+  python -u evaluation/build_geometry_stats.py --config configs/experiments/geom/flowmol/baseline.yaml \
+    --split test --output "${OUT}/test_geometry_stats.pkl"
+else
+  echo "skip geometry stats: ${OUT}/test_geometry_stats.pkl exists"
 fi
 
 # REOS / ring-system reference used by every evaluation. SampleAnalyzer reads it from the repo

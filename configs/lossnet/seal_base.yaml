@@ -8,3 +8,6 @@ mol_fm:
     train_mode: regression
     energy_weight: 1.0e-3 # weight of E(x_hat) in the task-net loss
     lr_loss: 1.0e-4 # loss-net Adam, constant
+    # Extra poses per molecule: 4 interpolations between pred and gold, 4 cumulative 0.1 A noise steps from pred.
+    # Used in the loss-net loss and as ranking candidates for the Hedge probe.
+    margin_negative_modes: interpolation:4,noise:4

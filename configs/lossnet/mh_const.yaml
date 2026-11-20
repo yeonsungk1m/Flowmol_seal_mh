@@ -1,7 +1,10 @@
-# One energy head per term (rmse, bond, dihedral) on a shared encoder; head weights fixed at 1.
+# One energy head per term (rmse, bond, dihedral) on a shared encoder; head weights fixed at 1/K
+# (sum 1, same energy scale as one scalar energy and as Hedge).
 includes: [lossnet/seal_base]
 mol_fm:
   seal_config:
     loss_head_mode: multihead
     trunk_mode: shared
     conf_mode: 'off'
+    multihead_pose_head_weights: [0.3333333333, 0.3333333333, 0.3333333333] # task-net energy
+    multihead_head_loss_weights: [0.3333333333, 0.3333333333, 0.3333333333] # loss-net loss

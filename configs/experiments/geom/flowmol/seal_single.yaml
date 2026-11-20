@@ -1,4 +1,7 @@
 # GEOM-Drugs | FlowMol3 | SEAL-3DS single constraint (RMSD)
 includes: [data/geom, tasknet/flowmol, lossnet/seal_single]
+training:
+  trainer_args:
+    max_epochs: 10 # GEOM-Drugs: 10 epochs (tasknet/flowmol.yaml has the paper's 20)
 wandb:
   name: geom_flowmol_seal_single

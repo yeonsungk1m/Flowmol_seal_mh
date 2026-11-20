@@ -1,4 +1,8 @@
 # QM9 | FlowMol3 | SEAL-3DS multiple constraints merged into one target
 includes: [data/qm9, tasknet/flowmol, lossnet/seal_multi]
+mol_fm:
+  seal_config:
+    # rmse left out (it dominates the other terms); clash = relu(clash(x) - clash(gold)), H included
+    delta_terms: [bond, angle, dihedral, clash]
 wandb:
   name: qm9_flowmol_seal_multi

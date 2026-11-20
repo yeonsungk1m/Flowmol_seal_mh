@@ -18,7 +18,7 @@
 #
 # Overrides (applied on top of the config; empty = keep the config's value):
 #   SEED, EPOCHS, BATCH_SIZE, EW (energy_weight), LL (lr_loss), TRAIN_MODE, DELTA_COMBINE,
-#   DELTA_TERMS (e.g. "[rmse,bond]"), MH_TRUNK (trunk_mode), CONF_MODE, CONF_WEIGHTING, HEDGE_ETA,
+#   DELTA_TERMS (e.g. "[rmse,bond]"), MH_TRUNK (trunk_mode), CONF_MODE, CONF_WEIGHTING, HEDGE_ETA, HEDGE_GAMMA,
 #   OBJECTIVE (megalodon fm|diffusion), BEST_METRIC / BEST_MODE (checkpointing.monitor / mode),
 #   TOPK (keep and evaluate the best TOPK checkpoints), RUN_NAME (wandb.name), SET ("key.path=value key.path=value"),
 #   plus any train.py arguments after the config.
@@ -63,6 +63,7 @@ add mol_fm.seal_config.trunk_mode "${MH_TRUNK:-}"
 add mol_fm.seal_config.conf_mode "${CONF_MODE:-}"
 add mol_fm.seal_config.conf_weighting "${CONF_WEIGHTING:-}"
 add mol_fm.seal_config.conf_hedge_eta "${HEDGE_ETA:-}"
+add mol_fm.seal_config.conf_hedge_gamma "${HEDGE_GAMMA:-}"
 add megalodon.objective "${OBJECTIVE:-}"
 add checkpointing.monitor "${BEST_METRIC:-}"
 add checkpointing.mode "${BEST_MODE:-}"

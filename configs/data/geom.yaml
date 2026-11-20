@@ -1,6 +1,7 @@
 # GEOM-Drugs data, evaluation, checkpointing and logging. Shared by every task-net.
 # Values follow the official FlowMol configs/flowmol3.yml (4 GPUs DDP, edge-budget batches,
-# validation and sampling every 0.05 epoch). Differences: num_workers 2 (2 CPUs per rank under the
+# validation and sampling every 0.05 epoch). Differences: validation and sampling every 0.5 epoch (GEOM epochs
+# are large, so 0.05 gave ~200 validations per run), num_workers 2 (2 CPUs per rank under the
 # 8-CPU per-user cap; official 6) and checkpointing as in data/qm9.yaml (best.ckpt + last.ckpt).
 training:
   output_dir: outputs/
@@ -18,8 +19,8 @@ training:
     limit_val_batches: 0.002 # fraction of the val split used per validation
   evaluation:
     mols_to_sample: 100 # molecules sampled and scored at each validation (split across ranks)
-    sample_interval: 0.05 # epochs between sampling rounds; <= 0 turns it off
-    val_loss_interval: 0.05 # fraction of an epoch between validation runs
+    sample_interval: 0.5 # sampling runs at every validation; <= 0 turns it off (official: 0.05)
+    val_loss_interval: 0.5 # fraction of an epoch between validation runs (official: 0.05)
 
 wandb:
   project: flowmol

@@ -8,6 +8,8 @@ steps.
 
   linear  delta = sum_i w_i * v_i
   norm    delta = sum_i w_i * (v_i / mu_i)
+  logsumexp  hats = v / mu; delta = tau * log(sum_i w_i exp(hats_i / tau) / sum_i w_i)
+          (0 at the gold pose; between the weighted mean (tau -> inf) and the max (tau -> 0))
   gate    hats = v / mu; w = softmax(MLP(stopgrad(hats)));   delta = sum w_i * hats_i
   attn    hats = v / mu; w = softmax(SelfAttn(stopgrad(hats))); delta = sum w_i * hats_i
 
@@ -26,7 +28,7 @@ import torch.nn.functional as F
 from lossnet.margin.geom_metrics import GeometryIndex, geometry_terms
 from lossnet.margin.rmse import molecule_rmse
 
-VALID_COMBINE_MODES = ("linear", "norm", "gate", "attn")
+VALID_COMBINE_MODES = ("linear", "norm", "logsumexp", "gate", "attn")
 VALID_DELTA_TERMS = ("rmse", "bond", "angle", "dihedral", "clash")
 DEFAULT_DELTA_TERMS = ("rmse", "bond", "dihedral")
 
@@ -122,6 +124,7 @@ class DeltaComposer(nn.Module):
         gate_hidden: int = 32,
         attn_dim: int = 32,
         init_floor: float = 1e-3,
+        logsumexp_tau: float = 1.0,
     ):
         super().__init__()
         terms = tuple(terms)
@@ -144,6 +147,9 @@ class DeltaComposer(nn.Module):
         self.combine = combine
         self.ema_momentum = float(ema_momentum)
         self.init_floor = float(init_floor)
+        self.logsumexp_tau = float(logsumexp_tau)
+        if self.logsumexp_tau <= 0.0:
+            raise ValueError(f"logsumexp_tau must be > 0, got {logsumexp_tau}")
 
         if weights is None:
             weights = [1.0] * len(terms)
@@ -165,7 +171,7 @@ class DeltaComposer(nn.Module):
 
     @property
     def needs_normalization(self) -> bool:
-        return self.combine in ("norm", "gate", "attn")
+        return self.combine in ("norm", "logsumexp", "gate", "attn")
 
     @property
     def is_initialized(self) -> bool:
@@ -213,7 +219,11 @@ class DeltaComposer(nn.Module):
             hats = v
 
         w = self.weights.to(v.dtype)
-        if self.mixer is None:
+        if self.combine == "logsumexp":
+            logits = hats / self.logsumexp_tau + w.log()
+            delta = self.logsumexp_tau * (torch.logsumexp(logits, dim=-1) - w.sum().log())
+            mix = torch.softmax(logits, dim=-1).detach()  # gradient share of each term
+        elif self.mixer is None:
             delta = (hats * w).sum(dim=-1)
             mix = w.detach().expand_as(hats)
         else:
@@ -225,6 +235,7 @@ class DeltaComposer(nn.Module):
             with torch.no_grad():
                 for i, name in enumerate(self.terms):
                     stats[f"delta_term_{name}"] = float(v[:, i].mean())
+                    stats[f"delta_pos_{name}"] = float((v[:, i] > 0).float().mean())  # share of nonzero terms
                     stats[f"delta_mu_{name}"] = float(self.running_mean[i])
                     stats[f"delta_w_{name}"] = float(mix[..., i].mean())
             self.last_stats = stats
@@ -246,4 +257,5 @@ def build_delta_composer(cfg: dict) -> Optional[DeltaComposer]:
         ema_momentum=float(cfg.get("delta_ema_momentum", 0.99)),
         gate_hidden=int(cfg.get("delta_gate_hidden", 32)),
         attn_dim=int(cfg.get("delta_attn_dim", 32)),
+        logsumexp_tau=float(cfg.get("delta_logsumexp_tau", 1.0)),
     )

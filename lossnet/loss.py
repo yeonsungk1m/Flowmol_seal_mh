@@ -356,6 +356,7 @@ class MultiheadMarginLoss(nn.Module):
             stats: Dict[str, float] = {}
             for i, name in enumerate(self.head_order):
                 stats[f"mh_v_{name}"] = float(v[:, i].mean())
+                stats[f"mh_vpos_{name}"] = float((v[:, i] > 0).float().mean())  # share of nonzero targets
                 stats[f"mh_scale_{name}"] = float(scales[0, i])
                 stats[f"mh_hinge_{name}"] = float(under[:, i].mean())
                 stats[f"mh_egap_{name}"] = float(gap[:, i].mean())

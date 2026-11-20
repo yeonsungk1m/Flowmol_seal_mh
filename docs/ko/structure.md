@@ -29,7 +29,7 @@ Flowmol_seal_mh/
 │   ├── test.py         #   체크포인트에서 분자 N개를 생성하고 채점
 │   ├── check_tasknet_interface.py  # task-net이 학습 루프 인터페이스를 지키는지 CPU에서 확인
 │   ├── build_energy_dist.py  # 학습 데이터 MMFF 에너지 분포 (energy_js_div용)
-│   ├── fm3_evals/      #   FlowMol3 논문 평가 스크립트 (+ geometry/mmff_relax.py)
+│   ├── fm3_evals/      #   FlowMol3 논문 평가 스크립트
 │   └── posthoc/        #   test-time GBI, loss-net 분석
 ├── utils/              # 데이터 준비 (process_qm9.py, process_geom.py; 실행은 slurm/data/)
 ├── slurm/              # Slurm 스크립트
@@ -92,10 +92,13 @@ outputs/<jobid>/
 │   ├── last.ckpt            # 마지막 epoch
 │   └── best.ckpt            # checkpointing.monitor / mode 기준 best epoch
 ├── val_metrics.csv          # validation마다 한 줄. is_best: 그때 best를 갱신했는지
+├── conf_probe.csv           # Hedge / EMA run만: head 가중치 probe마다 한 줄
+├── plots/hedge.png          #   epoch마다 갱신: probe 정확도 c_k, task-net·loss-net head 가중치
 ├── data/                    # 생성 분자 (최종 평가)
 │   ├── best_5k.sdf          #   best.ckpt로 생성한 분자 5000개
 │   ├── best_5k_metrics.{txt,pkl}
-│   └── best_5k_mmff_relax.{txt,pkl}
+│   ├── best_5k_xtb_{opt,init}.sdf   #   xTB-optimized / matching initial molecules
+│   └── best_5k_xtb_relax.{txt,pkl}
 └── test_metrics.csv         # 최종 지표 한 줄
 ```
 

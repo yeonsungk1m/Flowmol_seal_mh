@@ -18,7 +18,7 @@
 #   {train,val,test}_data_processed.pt, *_n_atoms_histogram.pt, *_marginal_dists.pt,
 #   *_valencies_kekulized.json, *_smiles.pkl, *_failure_counts.json
 #   energy_dist.npz      MMFF energy histogram of every training molecule (reference for energy_js_div)
-#   train_geometry_stats.pkl  training-set bond length / angle / torsion reference (Megalodon 3D metrics)
+#   test_geometry_stats.pkl  test-split bond length / angle / torsion reference (Megalodon 3D metrics)
 # Steps whose output already exists are skipped.
 
 set -euo pipefail
@@ -65,11 +65,11 @@ else
   echo "skip energy_dist: ${OUT}/energy_dist.npz exists"
 fi
 
-if [[ ! -f "${OUT}/train_geometry_stats.pkl" ]]; then
-  # Megalodon 3D distributional metrics: bond length / angle / torsion reference of the training set.
-  python -u evaluation/build_geometry_stats.py --config "${TRAIN_CONFIG}" --output "${OUT}/train_geometry_stats.pkl"
+if [[ ! -f "${OUT}/test_geometry_stats.pkl" ]]; then
+  # Megalodon 3D distributional metrics: bond length / angle / torsion reference of the test split.
+  python -u evaluation/build_geometry_stats.py --config "${TRAIN_CONFIG}" --split test --output "${OUT}/test_geometry_stats.pkl"
 else
-  echo "skip geometry stats: ${OUT}/train_geometry_stats.pkl exists"
+  echo "skip geometry stats: ${OUT}/test_geometry_stats.pkl exists"
 fi
 
 # REOS / ring-system reference used by every evaluation. SampleAnalyzer reads it from the repo

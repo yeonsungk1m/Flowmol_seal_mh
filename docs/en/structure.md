@@ -29,7 +29,7 @@ Flowmol_seal_mh/
 │   ├── test.py         #   sample N molecules from a checkpoint and score them
 │   ├── check_tasknet_interface.py  # CPU check that a task-net matches the host interface
 │   ├── build_energy_dist.py  # training-set MMFF energy histogram (for energy_js_div)
-│   ├── fm3_evals/      #   FlowMol3 paper evaluation scripts (+ geometry/mmff_relax.py)
+│   ├── fm3_evals/      #   FlowMol3 paper evaluation scripts
 │   └── posthoc/        #   test-time GBI and loss-net analysis
 ├── utils/              # Data preparation (process_qm9.py, process_geom.py; run via slurm/data/)
 ├── slurm/              # Slurm scripts
@@ -95,10 +95,13 @@ outputs/<jobid>/
 │   ├── last.ckpt            # last epoch
 │   └── best.ckpt            # best epoch under checkpointing.monitor / mode
 ├── val_metrics.csv          # one row per validation; is_best: set a new best then
+├── conf_probe.csv           # Hedge / EMA runs only: one row per head-weight probe
+├── plots/hedge.png          #   per epoch: probe accuracy c_k, task-net and loss-net head weights
 ├── data/                    # generated molecules (final eval)
 │   ├── best_5k.sdf          #   5000 molecules from best.ckpt
 │   ├── best_5k_metrics.{txt,pkl}
-│   └── best_5k_mmff_relax.{txt,pkl}
+│   ├── best_5k_xtb_{opt,init}.sdf   #   xTB-optimized / matching initial molecules
+│   └── best_5k_xtb_relax.{txt,pkl}
 └── test_metrics.csv         # final metrics in one row
 ```
 

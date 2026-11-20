@@ -14,8 +14,10 @@ sbatch slurm/data/prepare_qm9.sh   # after the download finishes
 - Then builds `energy_dist.npz`, the MMFF energy histogram of all training molecules, with
   `evaluation/build_energy_dist.py`. The final eval's `energy_js_div` needs it. Existing outputs are skipped.
 - GEOM: `sbatch slurm/data/prepare_geom.sh` builds `geom_flowmol/` and `energy_dist.npz`; train with
-  `sbatch slurm/geom/train.sh flowmol/<experiment>` (4 GPUs DDP, official FlowMol3 settings; past 48 h,
-  continue with `RESUME=<jobid>`).
+  `sbatch slurm/geom/train.sh flowmol/<experiment>` (4 GPUs DDP, official FlowMol3 settings, 10 epochs;
+  past 48 h, continue with `RESUME=<jobid>`). The 9-run SEAL comparison (`baseline`, `seal_multi`,
+  `seal_logsumexp`, multihead shared / branched and multi-lossnet x Const / Hedge, regression, top-3
+  checkpoints each; constraints `[bond, angle, dihedral, clash]` without rmse, head weights 1/4) is submitted by `bash slurm/geom/submit_seal_grid.sh`, chained to run one at a time.
 
 ## 2. Train
 
@@ -34,14 +36,16 @@ Task-nets: `flowmol` (FlowMol3, its own recipe: 20 epochs, batch 128), `mega_lar
 `mega_quick` (Megalodon, its own recipe: 300 epochs, batch 100; `seal3ds_mol` env). Every
 SEAL experiment uses the same loss-net settings (`configs/lossnet/seal_base.yaml`):
 `type=dynamic`, `architecture=gvpgnn`, `input_mode=coords_plus_gt_ace`, `topology=complete`,
-`train_mode=regression`, `energy_weight=1e-3`, `lr_loss=1e-4`.
+`train_mode=regression`, `energy_weight=1e-3`, `lr_loss=1e-4`,
+`margin_negative_modes=interpolation:4,noise:4`.
 
 | Experiment | Loss-net | Training target |
 |------------|----------|-----------------|
 | `baseline` | none | Flow matching only |
 | `seal_single` | one energy | Δ = RMSD |
 | `seal_multi` | one energy | Δ = rmse, bond, dihedral, each divided by its running mean, summed (`delta_combine=norm`) |
-| `mh_const` | 3 heads, shared encoder | One target per head, head weights fixed at 1 |
+| `seal_logsumexp` | one energy | As `seal_multi`, merged by `τ·log(mean exp(t/τ))` (`delta_combine=logsumexp`, τ=1) |
+| `mh_const` | 3 heads, shared encoder | One target per head, head weights fixed at 1/3 |
 | `mh_conf` | 3 heads, shared encoder | As `mh_const`, head weights from Hedge confidence (`conf_mode=both`) |
 | `multi_lossnet` | 3 heads, one encoder per head (`trunk_mode=independent`) | As `mh_const` |
 
@@ -81,7 +85,7 @@ seed-to-seed variation.
 
 See [structure.md](structure.md#outputs-and-logs) for the folder layout.
 
-### `val_metrics.csv` (one row per validation: once per epoch for QM9, every 0.05 epoch for GEOM)
+### `val_metrics.csv` (one row per validation: once per epoch for QM9, every 0.5 epoch for GEOM)
 
 | Columns | Meaning |
 |---------|---------|
@@ -102,8 +106,13 @@ FlowMol3 paper metrics:
 | `pb_valid` | higher | Fraction passing every PoseBusters check (% PB-Valid) |
 | `reos_cum_dev` | lower | Functional-group deviation from the training set (FG Dev.). Reference is GEOM, so not meaningful for QM9 yet |
 | `ood_rate` | lower | Fraction of ring systems not found in ChEMBL (OOD Rings) |
-| `med_mmff_dE_relax` | lower | Median energy drop after MMFF94 minimization, kcal/mol. Stand-in for the paper's GFN2-xTB ΔE_relax |
-| `med_mmff_relax_rmsd` | lower | Median RMSD between generated and MMFF-minimized geometry, Å |
+| `med_energy_gain` | lower | Median energy drop after GFN2-xTB optimization, kcal/mol (paper ΔE_relax) |
+| `med_rmsd` | lower | Median RMSD between generated and xTB-optimized geometry, Å (paper Relax RMSD) |
+
+The two xTB columns come from separate CPU jobs on master that `evaluate.sh` submits at its end
+(`slurm/posthoc/submit_xtb_relax.sh` → `xtb_relax.sh`, FlowMol3's `fm3_evals/geometry/xtb_optimization.py`
+and `rmsd_energy.py`). They are added to `test_metrics.csv` when the merge job finishes (hours later).
+xtb lives in its own env, created once with `conda create -p /data9/dohoonkim/.conda/envs/xtb -c conda-forge xtb`.
 
 Geometry checks (PoseBusters pass rates, all higher is better):
 
@@ -129,13 +138,16 @@ Megalodon QM9 benchmark (Megalodon paper, Table 7), computed with Megalodon's ow
 | `bond_angle_w1` | lower | Same for bond angles, weighted by central atom type |
 | `dihedral_w1` | lower | Same for torsions, weighted by central bond type (valid molecules only) |
 
-The `*_w1` columns need `train_geometry_stats.pkl` in `dataset.processed_data_dir`
-(built by `slurm/data/prepare_qm9.sh` via `evaluation/build_geometry_stats.py`); without it only
-the three 2D columns are written. All six are also logged per epoch (100 molecules) to wandb and `val_metrics.csv`.
+The `*_w1` columns use the **test split** as reference (Megalodon's paper uses train) and need
+`test_geometry_stats.pkl` in `dataset.processed_data_dir` (built by `slurm/data/prepare_{qm9,geom}.sh`
+via `evaluation/build_geometry_stats.py --split test`); without it only
+the three 2D columns are written. During training only the three 2D columns are logged per validation (100 molecules) to wandb and
+`val_metrics.csv`; the `*_w1` columns are computed in the final eval only (every DDP rank would otherwise load the reference file).
 
 Other columns: `energy_js_div` (JS divergence of the MMFF energy distribution against the
 training set), `frac_connected`, `frac_atoms_stable`, `avg_frag_frac`,
-`avg_num_components`, `flag_rate`, `n_relaxed`, `n_skipped_*`.
+`avg_num_components`, `flag_rate`, `avg_energy_gain`, `avg_rmsd`, `med_mmff_drop` / `avg_mmff_drop`
+(MMFF energy drop of the same molecules, from `rmsd_energy.py`).
 
 Known issue: when a PoseBusters check cannot be computed (often `pb_internal_energy`, when
 RDKit cannot embed a strained QM9 ring system), it is NaN and counts as a pass in

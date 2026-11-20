@@ -164,13 +164,13 @@ loss-net은 task-net 예측 `x̂`(gradient 끊음)와 정답 구조 `x_gt`로 �
 | `margin_alpha` | 1.0 | Δ의 RMSD 부분 배율 | `--seal_margin_alpha` |
 | `ff_beta`, `ff_warmup_epochs`, `ff_fail_rate_disable` | 0, 1, 0.5 | Δ의 MMFF 부분: 가중치, warmup, MMFF 실패가 잦으면 자동으로 끔 | 있음 |
 | `margin_ratio`, `margin_base_mode`, `margin_cali_beta` | 1, hinge, 1 | margin 모드 전용: target 배율, hinge 또는 calibrated hinge | 있음 |
-| `delta_combine` | **`off`** / `linear` / `norm` / `gate` / `attn` | scalar 전용: 여러 기하 항을 Δ 하나로 합침. `norm`은 각 항을 running mean으로 나눔 | `DELTA_COMBINE` |
+| `delta_combine` | **`off`** / `linear` / `norm` / `logsumexp` / `gate` / `attn` | scalar 전용: 여러 기하 항을 Δ 하나로 합침. `norm`은 각 항을 running mean으로 나눔. `logsumexp`는 나눈 값을 `τ·log(mean exp(t/τ))`로 합침 (`delta_logsumexp_tau`, 기본 1, 정답 구조에서 0) | `DELTA_COMBINE` |
 | `delta_terms` | `[rmse, bond, dihedral]` | 합칠 항 (`angle`, `clash`도 가능) | `DELTA_TERMS` |
 | `delta_weights` | 모두 1 | 항별 가중치 | YAML만 |
 | `multihead_scale_mode` | **`running_mean`** / `fixed` | multihead: head별 target을 나누는 값 | `--seal_multihead_scale_mode` |
 | `multihead_margin_scales` | 모두 1 | `fixed`일 때 나누는 값 | YAML만 |
-| `multihead_head_loss_weights` | 모두 1 | loss-net loss에서 head별 기본 가중치 | YAML만 |
-| `multihead_pose_head_weights` | 모두 1 | task-net 에너지 항에서 head별 기본 가중치 | YAML만 |
+| `multihead_head_loss_weights` | 모두 1 (`mh_const`, `multi_lossnet`은 1/3) | loss-net loss에서 head별 기본 가중치 | YAML만 |
+| `multihead_pose_head_weights` | 모두 1 (`mh_const`, `multi_lossnet`은 1/3) | task-net 에너지 항에서 head별 기본 가중치. 합 1이면 에너지 하나짜리나 Hedge와 크기가 같음 | YAML만 |
 | `multihead_gt_anchor_weight` | 0 | 정답 구조 에너지를 낮게 붙잡는 추가 항 | YAML만 |
 | `dihedral_sin_threshold` | 0.1 | 거의 일직선인 이면각은 제외 | YAML만 |
 
@@ -184,7 +184,8 @@ loss-net은 task-net 예측 `x̂`(gradient 끊음)와 정답 구조 `x_gt`로 �
 |----|-----------|------|----------------|
 | `conf_mode` | **`off`** / `pose` / `loss` / `both` | confidence가 바꾸는 가중치: task-net 에너지 항, loss-net loss, 둘 다 | `CONF_MODE` |
 | `conf_weighting` | `ema` / `hedge` | confidence의 EMA, 또는 Hedge(누적, 가중치 = softmax) | `--seal_conf_weighting` / `CONF_WEIGHTING` |
-| `conf_hedge_eta` | 0.1 | Hedge 갱신 크기: probe마다 `s_k −= η·(1 − 정확도_k)` | `--seal_conf_hedge_eta` / `HEDGE_ETA` |
+| `conf_hedge_eta` | 0.1 (`mh_conf`는 5) | Hedge 갱신 크기: probe마다 `s_k ← γ·s_k − η·(1 − 정확도_k)` | `--seal_conf_hedge_eta` / `HEDGE_ETA` |
+| `conf_hedge_gamma` | 1 (`mh_conf`는 0.5) | 과거 Hedge 점수 할인. 1이면 원래 Hedge. 민감도는 `η/(1−γ)` | `HEDGE_GAMMA` |
 | `conf_probe_interval` | 0.5 | probe 간격 (epoch) | `--seal_conf_probe_interval` |
 | `conf_warmup_epochs` | 0.5 | 이 시점 전에는 probe 안 함 | `--seal_conf_warmup_epochs` |
 | `conf_probe_max_batches` | 64 | probe 한 번에 쓰는 val batch 수 | `--seal_conf_probe_max_batches` |
@@ -192,4 +193,4 @@ loss-net은 task-net 예측 `x̂`(gradient 끊음)와 정답 구조 `x_gt`로 �
 
 ### Negative 구조
 
-기본은 꺼져 있습니다(`margin_negative_modes: ""`). `interpolation`, `noise`, `topk`, `langevin` 모드를 켜면 loss-net loss에 구조를 더 추가합니다. `margin_negative_k`, `margin_noise_std`, `margin_topk_*`, `margin_langevin_*`는 `lossnet/negative/sampling.py`를 참고하세요.
+코드 기본값은 꺼짐(`margin_negative_modes: ""`)이고, `lossnet/seal_base.yaml`이 모든 SEAL run에 `interpolation:4,noise:4`를 켭니다. `interpolation`, `noise`, `topk`, `langevin` 모드는 loss-net loss와 Hedge probe의 순위 후보에 구조를 더 추가합니다. `margin_negative_k`, `margin_noise_std`, `margin_topk_*`, `margin_langevin_*`는 `lossnet/negative/sampling.py`를 참고하세요.

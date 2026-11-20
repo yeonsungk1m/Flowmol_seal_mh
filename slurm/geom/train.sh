@@ -16,8 +16,10 @@
 #   sbatch slurm/geom/train.sh mega_large/baseline        # Megalodon (env seal3ds_mol)
 #   SEED=1 sbatch slurm/geom/train.sh flowmol/mh_conf
 #   HEDGE_ETA=30 sbatch slurm/geom/train.sh flowmol/mh_conf
+#   # new run that continues epoch/step/optimizer of a checkpoint trained elsewhere (here: baseline after epoch 6)
+#   sbatch slurm/geom/train.sh flowmol/baseline --from-ckpt etc/weights/epoch=6-step=593046.ckpt
 #
-# A run may not finish 20 epochs within the 48 h limit. Continue it from outputs/<jobid>/checkpoints/last.ckpt
+# A run may not finish its epochs within the 48 h limit. Continue it from outputs/<jobid>/checkpoints/last.ckpt
 # (same output folder, same wandb run) with RESUME=<jobid of the first job>, e.g. chained:
 #   jid=$(sbatch --parsable slurm/geom/train.sh flowmol/baseline)
 #   sbatch --dependency=afterany:${jid} --export=ALL,RESUME=${jid} slurm/geom/train.sh flowmol/baseline
@@ -26,7 +28,8 @@
 #
 # Overrides (same as slurm/qm9/train.sh; empty = keep the config's value):
 #   SEED, EPOCHS, EW, LL, TRAIN_MODE, DELTA_COMBINE, DELTA_TERMS, MH_TRUNK, CONF_MODE, CONF_WEIGHTING,
-#   HEDGE_ETA, OBJECTIVE (megalodon fm|diffusion), BEST_METRIC / BEST_MODE, SET ("key.path=value ..."),
+#   HEDGE_ETA, HEDGE_GAMMA, OBJECTIVE (megalodon fm|diffusion), BEST_METRIC / BEST_MODE,
+#   TOPK (keep and evaluate the best TOPK checkpoints), RUN_NAME (wandb.name), SET ("key.path=value ..."),
 #   plus train.py arguments after the config.
 
 set -euo pipefail
@@ -74,9 +77,15 @@ else
   add mol_fm.seal_config.conf_mode "${CONF_MODE:-}"
   add mol_fm.seal_config.conf_weighting "${CONF_WEIGHTING:-}"
   add mol_fm.seal_config.conf_hedge_eta "${HEDGE_ETA:-}"
+  add mol_fm.seal_config.conf_hedge_gamma "${HEDGE_GAMMA:-}"
   add megalodon.objective "${OBJECTIVE:-}"
   add checkpointing.monitor "${BEST_METRIC:-}"
   add checkpointing.mode "${BEST_MODE:-}"
+  add wandb.name "${RUN_NAME:-}"
+  # Keep the best TOPK checkpoints (best-epoch=NN-step=N.ckpt); evaluate.sh then scores each of them.
+  if [[ -n "${TOPK:-}" && "${TOPK}" != "1" ]]; then
+    overrides+=("checkpointing.save_top_k=${TOPK}" "checkpointing.filename=best-{epoch:02d}-{step}")
+  fi
   # shellcheck disable=SC2206
   [[ -n "${SET:-}" ]] && overrides+=(${SET})
   cmd=(python -u train.py --config "${CONFIG}" --seed "${SEED:-42}")
@@ -88,5 +97,5 @@ echo "# ${CONFIG} -> outputs/${RUN_ID}"
 echo "srun ${cmd[*]}"
 srun "${cmd[@]}"
 
-# Final eval (5000 molecules from the val-best checkpoint) into outputs/${RUN_ID}/, on one GPU.
+# Final eval (5000 molecules from each of the best TOPK checkpoints) into outputs/${RUN_ID}/, on one GPU.
 bash slurm/qm9/evaluate.sh "${RUN_ID}"

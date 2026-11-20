@@ -11,6 +11,7 @@ from typing import List
 from rdkit import Chem
 from flowmol.model_utils.load import read_config_file
 from flowmol.model_utils.find_best_checkpoint import find_best_checkpoint
+from evaluation.conditional import conditioning_batches, conditioning_dataset, conformer_rmsd
 import pickle
 import math
 import time
@@ -29,6 +30,13 @@ def parse_args():
     p.add_argument('--n_mols', type=int, default=100, help='The number of molecules to generate.')
     p.add_argument('--n_atoms_per_mol', type=int, default=None, help="The number of atoms in every molecule. If None, the number of atoms will be sampled independently for each molecule from the training data distribution.")
     p.add_argument('--n_timesteps', type=int, default=None, help="Integration steps. Default: the model's own (FlowMol 250, Megalodon interpolant.timesteps)")
+    p.add_argument('--cond_split', type=str, default=None, choices=['train', 'val', 'test'],
+                   help='Conditional generation: take the given features (mol_fm.cond_feats) from this '
+                        'split and generate the rest, reporting RMSD to each molecule\'s reference conformer. '
+                        'With --cond_feats this also works on an unconditional checkpoint (zero-shot).')
+    p.add_argument('--cond_feats', type=str, default=None,
+                   help='Comma-separated features to condition on (e.g. a,c,e), overriding the checkpoint. '
+                        'For sampling from a checkpoint trained without cond_feats.')
     # p.add_argument('--visualize', action='store_true', help='Visualize the sampled trajectories')
     p.add_argument('--xt_traj', action='store_true', help='Save the x-t trajectory of the sampled molecules')
     p.add_argument('--ep_traj', action='store_true', help='Save the endpoint trajectory of the sampled molecules')
@@ -67,6 +75,9 @@ def parse_args():
         if args.hc_thresh < 0 or args.hc_thresh > 1:
             raise ValueError('hc_thresh must be on the interval [0, 1]')
 
+    if args.cond_feats is not None and args.cond_split is None:
+        raise ValueError('--cond_feats needs --cond_split')
+
     return args
 
 
@@ -103,7 +114,11 @@ if __name__ == "__main__":
     print(f'Using device: {device}')
 
     # load model (map_location so GPU-trained ckpts load on CPU)
-    model = FlowMol.load_from_checkpoint(checkpoint_file, map_location=device)
+    load_kwargs = {}
+    if args.cond_feats is not None:
+        # Zero-shot: an unconditional checkpoint sampled with some features held at their given value.
+        load_kwargs['cond_feats'] = [f.strip() for f in args.cond_feats.split(',') if f.strip()]
+    model = FlowMol.load_from_checkpoint(checkpoint_file, map_location=device, **load_kwargs)
 
     # get config file
     config_file = model_dir / 'config.yaml'
@@ -121,9 +136,34 @@ if __name__ == "__main__":
     n_batches = math.ceil(args.n_mols / args.max_batch_size)
 
     molecules = []
+    conformer_rmsds = []
     start = time.time()
     # Same bar as training (stdout): molecules generated / n_mols and molecules per second.
     pbar = tqdm(total=args.n_mols, desc='Sampling', unit='mol', file=sys.stdout)
+
+    if args.cond_split is not None:
+        if not model.cond_feats:
+            raise ValueError('--cond_split needs a model with cond_feats (pass --cond_feats for a '
+                             'checkpoint trained without them)')
+        dataset = conditioning_dataset(config, args.cond_split)
+        print(f'conditioning on {args.cond_split} split ({len(dataset)} molecules), '
+              f'given features: {list(model.cond_feats)}')
+        for cond_graph, refs in conditioning_batches(dataset, args.n_mols, args.max_batch_size, device):
+            batch_molecules: List[SampledMolecule] = model.sample(
+                cond_graph=cond_graph,
+                device=device,
+                n_timesteps=args.n_timesteps,
+                xt_traj=args.xt_traj,
+                ep_traj=args.ep_traj,
+                stochasticity=args.stochasticity,
+                high_confidence_threshold=args.hc_thresh,
+            )
+            for mol, ref in zip(batch_molecules, refs):
+                conformer_rmsds.append(conformer_rmsd(mol.positions, ref))
+            molecules.extend(batch_molecules)
+            pbar.update(len(batch_molecules))
+        n_batches = 0
+
     for batch_idx in range(n_batches):
 
         n_mols_needed = args.n_mols - len(molecules)
@@ -211,6 +251,36 @@ if __name__ == "__main__":
                 posebusters=True,
                 functional_validity=True
             )
+
+        # Conditional runs: how far the generated conformer is from the reference one, in the same
+        # subsets as the other metrics (atom order is shared, so this is a plain Kabsch RMSD).
+        if conformer_rmsds:
+            rmsds = np.array(conformer_rmsds)
+            if args.n_subsets is not None and args.n_subsets > 1:
+                per_subset = np.array([
+                    rmsds[int(i * mols_per_subset):min(int(i * mols_per_subset + mols_per_subset), len(rmsds))].mean()
+                    for i in range(args.n_subsets)
+                ])
+                metrics['conformer_rmsd'] = per_subset.mean()
+                metrics['conformer_rmsd_ci95'] = 1.96 * per_subset.std() / math.sqrt(per_subset.shape[0])
+            else:
+                metrics['conformer_rmsd'] = rmsds.mean()
+            metrics['conformer_rmsd_median'] = float(np.median(rmsds))
+            rmsd_file = output_file.parent / f'{output_file.stem}_conformer_rmsd.npy'
+            np.save(rmsd_file, rmsds)
+            print(f'Writing per-molecule conformer RMSD to {rmsd_file}')
+
+        # PoseBusters: PB-Valid is an AND over the checks below, so one failing check can move it on
+        # its own. Report each check next to it instead of only the combined number.
+        pb_checks = [k for k in metrics if k.startswith('pb_') and not k.endswith('_ci95') and k != 'pb_valid']
+        if pb_checks:
+            print('\nPoseBusters, pass rate per check (PB-Valid passes all of them):')
+            for key in pb_checks + ['pb_valid']:
+                ci = metrics.get(f'{key}_ci95')
+                ci_txt = f' +/- {ci * 100:.2f}' if ci is not None else ''
+                name = 'PB-Valid (all checks)' if key == 'pb_valid' else key[len('pb_'):]
+                print(f'  {name:34s} {metrics[key] * 100:7.3f}%{ci_txt}')
+            print()
 
         metrics_txt_file = output_file.parent / f'{output_file.stem}_metrics.txt'
         metrics_pkl_file = output_file.parent / f'{output_file.stem}_metrics.pkl'

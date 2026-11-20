@@ -52,11 +52,13 @@ class SampleAnalyzer():
         dataset='geom_full_kekulized', 
         use_midi_valence=False,
         pb_workers=0,
-        pb_energy=False
+        pb_energy=False,
+        megalodon_geometry=True,
         ):
 
         self.processed_data_dir = processed_data_dir
         self._megalodon_metrics = None  # built on first use (imports Megalodon's metric code)
+        self.megalodon_geometry = megalodon_geometry  # False: no *_w1 metrics (skips the reference file)
 
         if self.processed_data_dir is None:
             self.processed_data_dir = Path(flowmol_root()) / 'data' / dataset
@@ -128,7 +130,7 @@ class SampleAnalyzer():
         if megalodon and sampled_molecules:
             if self._megalodon_metrics is None:
                 from flowmol.analysis.megalodon_metrics import MegalodonMetrics
-                self._megalodon_metrics = MegalodonMetrics(self.processed_data_dir)
+                self._megalodon_metrics = MegalodonMetrics(self.processed_data_dir, geometry=self.megalodon_geometry)
             metrics_dict.update(self._megalodon_metrics(sampled_molecules))
         # if return_counts:
         #     frac_valid_mols, avg_frag_frac, avg_num_components, n_valid, sum_frag_fracs, n_frag_fracs, sum_num_components, n_num_components = validity_result

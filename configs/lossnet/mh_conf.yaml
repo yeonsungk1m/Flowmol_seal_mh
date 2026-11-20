@@ -1,7 +1,9 @@
-# As mh_const, with head weights from Hedge confidence (task-net and loss-net weights).
+# As mh_const, with head weights from discounted Hedge confidence (task-net and loss-net weights):
+# s <- gamma * s - eta * (1 - c) per probe; sensitivity eta / (1 - gamma) = 10.
 includes: [lossnet/mh_const]
 mol_fm:
   seal_config:
     conf_mode: both
     conf_weighting: hedge
-    conf_hedge_eta: 0.1
+    conf_hedge_eta: 5.0
+    conf_hedge_gamma: 0.5

@@ -1,4 +1,10 @@
 # QM9 | FlowMol3 | SEAL-3DS multihead + Hedge confidence weights
 includes: [data/qm9, tasknet/flowmol, lossnet/mh_conf]
+mol_fm:
+  seal_config:
+    # rmse left out (it dominates the other terms); clash = relu(clash(x) - clash(gold)), H included
+    multihead_head_order: [bond, angle, dihedral, clash]
+    multihead_pose_head_weights: [0.25, 0.25, 0.25, 0.25] # 1/K, K = 4
+    multihead_head_loss_weights: [0.25, 0.25, 0.25, 0.25]
 wandb:
   name: qm9_flowmol_mh_conf

@@ -18,10 +18,51 @@ from multiprocessing import Pool
 from flowmol.data_processing.geom import MoleculeFeaturizer, BatchMoleculeData
 from flowmol.utils.dataset_stats import compute_p_c_given_a
 
-def chunks(lst, n):
-    """Yield successive n-sized chunks from lst."""
-    for i in range(0, len(lst), n):
-        yield lst[i:i + n]
+class StreamingListUnpickler(pickle._Unpickler):
+    """Unpickle a pickled top-level list without building it. Every batch the pickler appended to the
+    top-level list (APPENDS, up to 1000 items; APPEND for a single item) goes to on_items and is then
+    dropped, memo entries included. Classes (e.g. rdkit Mol) stay memoized because later items refer
+    back to them; a reference to any other dropped object raises KeyError instead of loading wrong data."""
+
+    def __init__(self, f, on_items):
+        super().__init__(f)
+        self.on_items = on_items
+        self.n_memoized = 0
+
+    def _is_top_list(self, obj):
+        return obj is self.memo.get(0)
+
+    def _flush(self, items):
+        self.on_items(items)
+        for key in [k for k, v in self.memo.items() if k != 0 and not isinstance(v, type)]:
+            del self.memo[key]
+
+    def load_memoize(self):
+        # Keys count every MEMOIZE so far (not len(memo)) because flushed entries are deleted.
+        self.memo[self.n_memoized] = self.stack[-1]
+        self.n_memoized += 1
+
+    def load_appends(self):
+        if len(self.metastack) == 1 and len(self.metastack[0]) == 1 and self._is_top_list(self.metastack[0][0]):
+            self._flush(self.pop_mark())
+        else:
+            super().load_appends()
+
+    def load_append(self):
+        if not self.metastack and len(self.stack) == 2 and self._is_top_list(self.stack[0]):
+            self._flush([self.stack.pop()])
+        else:
+            super().load_append()
+
+    dispatch = dict(pickle._Unpickler.dispatch)
+    dispatch[pickle.MEMOIZE[0]] = load_memoize
+    dispatch[pickle.APPENDS[0]] = load_appends
+    dispatch[pickle.APPEND[0]] = load_append
+
+
+class DatasetSizeReached(Exception):
+    pass
+
 
 def get_exit_handler(running_file: Path):
     def exit_handler(*args, **kwargs):
@@ -155,10 +196,6 @@ if __name__ == "__main__":
     # get the raw data file
     raw_data_file = args.split_file
 
-    # load the raw data
-    with open(raw_data_file, 'rb') as f:
-        raw_data = pickle.load(f)
-
     # determine if we are processing the entire dataset or just a subset
     if args.start_idx == 0 and args.end_idx == np.inf:
         full_dataset = True
@@ -191,33 +228,6 @@ if __name__ == "__main__":
     # setup exit handler
     # setup_exit_handler(running_file)
 
-    # combine all the conformers from all the molecules into a single list
-    all_molecules = []
-    all_smiles = []
-    for molecule_chunk in raw_data:
-        all_smiles.append(molecule_chunk[0])
-
-        if n_conformers is not None:
-            n_confs_this_mol = min(n_conformers, len(molecule_chunk[1]))
-        else:
-            n_confs_this_mol = len(molecule_chunk[1])
-            
-        for conformer in molecule_chunk[1][:n_confs_this_mol]:
-            all_molecules.append(conformer)
-    del raw_data
-
-    # determine start_idx and end_idx for molecule processing
-    if full_dataset:
-        start_idx = 0
-        end_idx = len(all_molecules)
-    else:
-        start_idx = args.start_idx
-        end_idx = args.end_idx
-
-    # get the molecules we are going to process
-    molecules = all_molecules[start_idx:end_idx]
-    all_smiles = all_smiles[start_idx:end_idx]
-
     dataset_size = config['dataset']['dataset_size']
     explicit_aromaticity = config['mol_fm'].get('explicit_aromaticity', False)
 
@@ -235,28 +245,23 @@ if __name__ == "__main__":
         explicit_aromaticity=explicit_aromaticity,
         )
 
-    # molecules is a list of rdkit molecules.  now we create an iterator that yields sub-lists of molecules. we do this using itertools:
-    chunk_iterator = chunks(molecules, args.chunk_size)
-    n_chunks = len(molecules) // args.chunk_size + 1
-
-    tqdm_iterator = tqdm.tqdm(chunk_iterator, desc='Featurizing molecules', total=n_chunks)
-    failed_molecules_bar = tqdm.tqdm(desc="Failed Molecules", unit="molecules")
-
-    # create a tqdm bar to report the total number of molecules processed
-    total_molecules_bar = tqdm.tqdm(desc="Total Molecules", unit="molecules", total=len(molecules))
-
+    # The raw pickle is one list of (smiles, [conformers]). Loading it whole needs more than 80 GB for
+    # the train split, so it is unpickled one batch of molecules at a time; conformers are featurized
+    # args.chunk_size at a time and dropped, and only the feature tensors are kept.
     failed_molecules = 0
     failure_counts = defaultdict(int)
     unique_valencies = None
-    for molecule_chunk in tqdm_iterator:
+    all_smiles = []
+    pending = []  # conformers waiting for a full chunk
 
+    progress = tqdm.tqdm(desc=f'{args.split_file.stem} conformers', unit='conf', file=sys.stdout,
+                         mininterval=0.1 if sys.stdout.isatty() else 30)
+
+    def featurize(molecule_chunk):
+        global failed_molecules, unique_valencies
         batch_data: BatchMoleculeData = mol_featurizer.featurize_molecules(molecule_chunk)
 
-        num_failed = len(batch_data.failed_idxs)
-
-        failed_molecules += num_failed
-        failed_molecules_bar.update(num_failed)
-        total_molecules_bar.update(batch_data.n_mols)
+        failed_molecules += len(batch_data.failed_idxs)
         for k, v in batch_data.failure_counts.items():
             failure_counts[k] += v
 
@@ -265,16 +270,36 @@ if __name__ == "__main__":
         all_atom_charges.extend(batch_data.atom_charges)
         all_bond_types.extend(batch_data.bond_types)
         all_bond_idxs.extend(batch_data.bond_idxs)
-        all_bond_order_counts += batch_data.bond_order_counts
+        all_bond_order_counts.add_(batch_data.bond_order_counts)
 
         if unique_valencies is None:
             unique_valencies = batch_data.unique_valencies
         else:
             unique_valencies = torch.unique(torch.cat((unique_valencies, batch_data.unique_valencies), dim=0), dim=0)
 
+        progress.update(batch_data.n_mols)
+        progress.set_postfix(mols=len(all_smiles), failed=failed_molecules)
+
         # early stopping - a feature only used for debugging / creating small datasets
-        if dataset_size is not None and len(all_positions) > dataset_size and full_dataset:
-            break
+        if dataset_size is not None and len(all_positions) > dataset_size:
+            raise DatasetSizeReached
+
+    def on_molecules(items):
+        for smiles, conformers in items:
+            all_smiles.append(smiles)
+            pending.extend(conformers if n_conformers is None else conformers[:n_conformers])
+        while len(pending) >= args.chunk_size:
+            featurize(pending[:args.chunk_size])
+            del pending[:args.chunk_size]
+
+    try:
+        with open(raw_data_file, 'rb') as f:
+            StreamingListUnpickler(f, on_molecules).load()
+        if pending:
+            featurize(pending)
+    except DatasetSizeReached:
+        pass
+    progress.close()
 
     # get number of atoms in every data point
     n_atoms_list = [ x.shape[0] for x in all_positions ]

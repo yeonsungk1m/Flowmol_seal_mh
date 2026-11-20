@@ -1,0 +1,7 @@
+# QM9 | FlowMol3 | conformer generation: the 2D graph is given, only coordinates are generated
+includes: [data/qm9, tasknet/flowmol, lossnet/none]
+mol_fm:
+  cond_feats: [a, c, e] # given, not generated: no noise, no loss, held fixed while sampling
+  fake_atom_p: 0.0 # fake atoms would change the atom count, so the given graph could not match
+wandb:
+  name: qm9_flowmol_conditional

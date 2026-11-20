@@ -59,8 +59,9 @@ class MoleculeDataset(torch.utils.data.Dataset):
         else:
             raise NotImplementedError('unsupported dataset_name')
 
-        # load data from processed data directory
-        data_dict = torch.load(data_file, weights_only=False)
+        # load data from processed data directory. mmap: tensors stay in the file's page cache, shared by
+        # every DDP rank and data-loader worker instead of one in-memory copy each (GEOM train is 10 GB).
+        data_dict = torch.load(data_file, weights_only=False, mmap=True)
 
         self.positions = data_dict['positions']
         self.atom_types = data_dict['atom_types']

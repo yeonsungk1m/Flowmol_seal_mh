@@ -85,6 +85,7 @@ class FlowMol(pl.LightningModule):
                  distort_p: float = 0.0,
                  distort_t: float = 0.5,
                  explicit_aromaticity: bool = False,
+                 cond_feats: Optional[List[str]] = None, # features given instead of generated, e.g. [a, c, e]: 2D graph -> 3D structure
                  seal_config: Optional[dict] = None,
                  tasknet: str = 'flowmol', # flowmol | megalodon: the generator; data, loss-net and evaluation stay the same
                  megalodon_config: Optional[dict] = None,
@@ -117,6 +118,30 @@ class FlowMol(pl.LightningModule):
         self.distort_p = distort_p
         self.distort_t = distort_t
         self.explicit_aromaticity = explicit_aromaticity
+
+        # Conditional generation: these features are held at their ground-truth value instead of being
+        # generated, so they are neither noised nor trained on. cond_feats=[a, c, e] is conformer
+        # generation (the 2D graph is given, only coordinates are sampled).
+        self.cond_feats = tuple(cond_feats or ())
+        if self.cond_feats:
+            unknown = [f for f in self.cond_feats if f not in self.canonical_feat_order]
+            if unknown:
+                raise ValueError(f'cond_feats must be among {self.canonical_feat_order}, got {unknown}')
+            if 'x' in self.cond_feats:
+                raise ValueError('cond_feats cannot contain x: there would be nothing left to generate')
+            if self.tasknet != 'flowmol':
+                raise NotImplementedError(f'cond_feats is FlowMol-only, got tasknet={self.tasknet}')
+            if self.parameterization != 'ctmc':
+                raise NotImplementedError(
+                    f'cond_feats needs parameterization=ctmc, got {self.parameterization}')
+            if fake_atom_p > 0:
+                # Training this way would ask the model to place fake atoms it was handed as "given".
+                # Not fatal: loading an unconditional checkpoint (trained with fake atoms) for
+                # zero-shot conditional sampling lands here, and the given molecules have no fake atoms.
+                print(f'cond_feats={list(self.cond_feats)} with fake_atom_p={fake_atom_p}: '
+                      'fine for sampling from an unconditional checkpoint, wrong for training '
+                      '(use fake_atom_p=0, as configs/experiments/qm9/flowmol/conditional.yaml does)')
+        self.gen_feats = tuple(f for f in self.canonical_feat_order if f not in self.cond_feats)
 
         # fake atoms settings
         self.fake_atom_p = fake_atom_p
@@ -203,6 +228,8 @@ class FlowMol(pl.LightningModule):
                                                  n_bond_types=self.n_bond_types,
                                                  marginal_dists_file=self.marginal_dists_file)
         else:
+            if self.cond_feats:
+                vector_field_config = {**vector_field_config, 'cond_feats': self.cond_feats}
             self.vector_field = vector_field_class(n_atom_types=self.n_atom_types,
                                                canonical_feat_order=self.canonical_feat_order,
                                                interpolant_scheduler=self.interpolant_scheduler, 
@@ -241,6 +268,9 @@ class FlowMol(pl.LightningModule):
                 loss_net_cfg['head_order'] = self.seal_head_order
 
             self.loss_net = build_loss_net(loss_net_cfg)
+            if self.seal_multihead and len(self.seal_head_order) == 1:
+                # Loss nets squeeze a single head to (B,) for the scalar path; multihead code expects (B, 1).
+                self.loss_net.register_forward_hook(lambda _m, _inp, out: out.unsqueeze(-1))
             self.margin_loss_fn = MarginRMSELoss(
                 margin_ratio=self.seal_config.get('margin_ratio', 1.0),
                 delta_mode=self.seal_config.get('margin_delta_mode', 'rmse'),
@@ -326,7 +356,7 @@ class FlowMol(pl.LightningModule):
                 ) == "0":
                     print(
                         "Head confidence weighting=hedge "
-                        f"eta={conf_cfg.hedge_eta} mode={conf_cfg.mode}; "
+                        f"eta={conf_cfg.hedge_eta} gamma={conf_cfg.hedge_gamma} mode={conf_cfg.mode}; "
                         "sum-1 lambda (pose softmax(s), loss softmax(-s)). "
                         f"The first {conf_cfg.warmup_epochs} epoch(s) are not "
                         "accumulated. DDP sums probe counts before the update."
@@ -346,7 +376,10 @@ class FlowMol(pl.LightningModule):
         self.n_mols_to_sample = n_mols_to_sample # how many molecules to sample from the model during each sample/eval step during training
         self.last_probe_marker = 0.0
         self._weight_probe_loader = None
-        self.sample_analyzer = SampleAnalyzer(processed_data_dir=processed_data_dir)
+        self.last_conf_probe = None  # latest probe row; train.py's ConfProbeCSV takes it
+        # Training-time sampling skips the Megalodon *_w1 metrics: every DDP rank would load the
+        # reference file (1.6 GB on disk for GEOM, several times that in memory). The final eval computes them.
+        self.sample_analyzer = SampleAnalyzer(processed_data_dir=processed_data_dir, megalodon_geometry=False)
 
 
         # record the last epoch value for training steps -  this is really hacky but it lets me
@@ -441,7 +474,12 @@ class FlowMol(pl.LightningModule):
                 f'n_mols_to_sample={self.n_mols_to_sample} is smaller than world_size={world_size}'
             )
         with torch.no_grad():
-            sampled_molecules = self.sample_random_sizes(n_molecules=n_local, device=self.device)
+            if self.cond_feats:
+                # Conditional runs generate for given molecules, so take them from the validation set.
+                sampled_molecules = self.sample(
+                    cond_graph=self._validation_cond_graph(n_local), device=self.device)
+            else:
+                sampled_molecules = self.sample_random_sizes(n_molecules=n_local, device=self.device)
         sampled_mols_metrics = self.sample_analyzer.analyze(
             sampled_molecules,
             energy_div=False,
@@ -454,6 +492,22 @@ class FlowMol(pl.LightningModule):
         # Counts match across ranks, so the cross-rank mean is the mean over all molecules.
         self.log_dict(sampled_mols_metrics, sync_dist=world_size > 1)
         self.sample_metric_keys = list(sampled_mols_metrics)  # read by train.py's val_metrics.csv writer
+
+    def _validation_cond_graph(self, n_molecules: int) -> dgl.DGLGraph:
+        """Conditional runs: the first n_molecules of the validation set, as one batched graph."""
+        loader = self.trainer.val_dataloaders
+        if isinstance(loader, (list, tuple)):
+            loader = loader[0]
+        mols = []
+        for batch in loader:
+            mols.extend(dgl.unbatch(batch.to(self.device)))
+            if len(mols) >= n_molecules:
+                break
+        if len(mols) < n_molecules:
+            raise RuntimeError(
+                f'validation set has {len(mols)} molecules, need {n_molecules} to sample'
+            )
+        return dgl.batch(mols[:n_molecules])
 
     def on_train_batch_end(self, outputs, batch, batch_idx):
         if hasattr(self.vector_field, 'update_ema'):
@@ -529,7 +583,7 @@ class FlowMol(pl.LightningModule):
 
     def _supervised_total(self, losses: Dict[str, torch.Tensor], device) -> torch.Tensor:
         total_loss = torch.zeros(1, device=device, requires_grad=False)
-        for feat in self.canonical_feat_order:
+        for feat in self.gen_feats:
             total_loss = total_loss + self.total_loss_weights[feat] * losses[feat]
         return total_loss
 
@@ -1129,6 +1183,7 @@ class FlowMol(pl.LightningModule):
             log_dict[f"conf_pose_w_{name}"] = self._pose_head_weights[i]
             log_dict[f"conf_loss_w_{name}"] = self.multihead_loss_fn.head_loss_weights[i]
         self.log_dict(log_dict, batch_size=max(int(n_mols.item()), 1), sync_dist=True)
+        self.last_conf_probe = {'step': int(self.global_step), **log_dict}
 
     def _apply_conf_weights(self) -> None:
         conf = self.head_conf
@@ -1197,6 +1252,10 @@ class FlowMol(pl.LightningModule):
         targets = {}
         alpha_t_prime = self.interpolant_scheduler.alpha_t_prime(t)
         for feat_idx, feat in enumerate(self.canonical_feat_order):
+            # a conditional feature is given, not generated: no target, no loss
+            if feat in self.cond_feats:
+                continue
+
             if feat == 'e':
                 data_src = g.edata
             else:
@@ -1246,6 +1305,8 @@ class FlowMol(pl.LightningModule):
         # compute losses
         losses = {}
         for feat_idx, feat in enumerate(self.canonical_feat_order):
+            if feat in self.cond_feats:
+                continue
 
             if self.time_scaled_loss:
                 weight = time_weights[:, feat_idx]
@@ -1368,6 +1429,8 @@ class FlowMol(pl.LightningModule):
     stochasticity=None, high_confidence_threshold=None, 
     xt_traj=False, ep_traj=False, **kwargs):
         """Sample n_moceules with the number of atoms sampled from the distribution of the training set."""
+        if self.cond_feats:
+            raise ValueError('a conditional model samples from given molecules: use sample(cond_graph=...)')
 
         # get the number of atoms that will be in each molecules
         atoms_per_molecule = self.sample_n_atoms(n_molecules).to(device)
@@ -1381,15 +1444,24 @@ class FlowMol(pl.LightningModule):
     
 
     @torch.no_grad()
-    def sample(self, n_atoms: torch.Tensor, n_timesteps: int = None, device="cuda:0",
-        stochasticity=None, high_confidence_threshold=None, xt_traj=False, ep_traj=False, 
-        prior=None,
+    def sample(self, n_atoms: torch.Tensor = None, n_timesteps: int = None, device="cuda:0",
+        stochasticity=None, high_confidence_threshold=None, xt_traj=False, ep_traj=False,
+        prior=None, cond_graph: dgl.DGLGraph = None,
         **kwargs):
         """Sample molecules with the given number of atoms.
-        
+
         Args:
             n_atoms (torch.Tensor): Tensor of shape (batch_size,) containing the number of atoms in each molecule.
+            cond_graph (dgl.DGLGraph): conditional runs (self.cond_feats) only. A batch of real molecules
+                carrying the given features as {feat}_1_true; n_atoms is taken from it. Only the generated
+                features are sampled from the prior, so for cond_feats=[a, c, e] this is conformer generation.
         """
+        if cond_graph is not None and not self.cond_feats:
+            raise ValueError('cond_graph needs a model trained with cond_feats')
+        if cond_graph is None and self.cond_feats:
+            raise ValueError(f'this model generates only {self.gen_feats}: sampling needs cond_graph')
+        if (n_atoms is None) == (cond_graph is None):
+            raise ValueError('pass exactly one of n_atoms and cond_graph')
         if self.tasknet == 'megalodon':
             # n_timesteps=None -> Megalodon's own sampling steps (interpolant.timesteps).
             g = self.vector_field.sample_graph(n_atoms, n_timesteps=n_timesteps)
@@ -1408,23 +1480,27 @@ class FlowMol(pl.LightningModule):
         else:
             visualize = False
 
+        if cond_graph is not None:
+            # the given molecules already carry the graph we sample on
+            g = cond_graph.to(device)
+            n_atoms = g.batch_num_nodes()
+        else:
+            # get the edge indicies for each unique number of atoms
+            edge_idxs_dict = {}
+            for n_atoms_i in torch.unique(n_atoms):
+                edge_idxs_dict[int(n_atoms_i)] = build_edge_idxs(n_atoms_i)
+
+            # construct a graph for each molecule
+            g = []
+            for n_atoms_i in n_atoms:
+                edge_idxs = edge_idxs_dict[int(n_atoms_i)]
+                g_i = dgl.graph((edge_idxs[0], edge_idxs[1]), num_nodes=n_atoms_i, device=device)
+                g.append(g_i)
+
+            # batch the graphs
+            g = dgl.batch(g)
+
         batch_size = n_atoms.shape[0]
-
-        # get the edge indicies for each unique number of atoms
-        edge_idxs_dict = {}
-        for n_atoms_i in torch.unique(n_atoms):
-            edge_idxs_dict[int(n_atoms_i)] = build_edge_idxs(n_atoms_i)
-
-        # construct a graph for each molecule
-        g = []
-        for n_atoms_i in n_atoms:
-            edge_idxs = edge_idxs_dict[int(n_atoms_i)]
-            g_i = dgl.graph((edge_idxs[0], edge_idxs[1]), num_nodes=n_atoms_i, device=device)
-            g.append(g_i)
-            
-
-        # batch the graphs
-        g = dgl.batch(g)
 
         # get upper edge mask
         upper_edge_mask = get_upper_edge_mask(g)
@@ -1447,6 +1523,14 @@ class FlowMol(pl.LightningModule):
             elif not prior['fake_atoms'] and self.fake_atom_p > 0:
                 # prior does not use fake atoms but the model does, so we need to add a fake atom type
                 g.ndata['a_0'] = torch.cat([torch.zeros(g.ndata['a_0'].shape[0], 1, device=g.device), g.ndata['a_0']], dim=-1)
+
+        # A given feature starts (and stays) at its ground-truth value. integrate() sets {feat}_t = {feat}_0
+        # and CTMCVectorField.step leaves it alone, so writing {feat}_0 here holds it for the whole trajectory.
+        # {feat}_1_true is one-hot without the mask token, which {feat}_t carries as an all-zero last channel.
+        for feat in self.cond_feats:
+            data_src = g.edata if feat == 'e' else g.ndata
+            idxs = data_src[f'{feat}_1_true'].argmax(dim=-1)
+            data_src[f'{feat}_0'] = fn.one_hot(idxs, num_classes=self.n_cat_dict[feat] + 1).float()
 
         # integrate trajectories
         integrate_kwargs = {

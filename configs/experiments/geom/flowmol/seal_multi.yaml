@@ -1,4 +1,12 @@
 # GEOM-Drugs | FlowMol3 | SEAL-3DS multiple constraints merged into one target
 includes: [data/geom, tasknet/flowmol, lossnet/seal_multi]
+training:
+  trainer_args:
+    max_epochs: 10 # GEOM-Drugs: 10 epochs (tasknet/flowmol.yaml has the paper's 20)
+mol_fm:
+  seal_config:
+    margin_negative_modes: none # GEOM-Drugs: negatives off for now (cost); lossnet/seal_base.yaml turns them on
+    # GEOM-Drugs: rmse left out (it dominates the other terms); clash = relu(clash(x) - clash(gold)), H included
+    delta_terms: [bond, angle, dihedral, clash]
 wandb:
   name: geom_flowmol_seal_multi

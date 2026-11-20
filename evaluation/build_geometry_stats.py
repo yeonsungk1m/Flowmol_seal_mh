@@ -1,11 +1,11 @@
 #!/usr/bin/env python
-"""Build processed_data_dir/train_geometry_stats.pkl: the training-set geometry reference for
-Megalodon's 3D distributional metrics (bond_length_w1, bond_angle_w1, dihedral_w1).
+"""Build processed_data_dir/{split}_geometry_stats.pkl: the geometry reference for Megalodon's 3D
+distributional metrics (bond_length_w1, bond_angle_w1, dihedral_w1). The metrics read the test
+split's file (megalodon_metrics.GEOMETRY_STATS_FILE).
 
-Bond lengths, bond angles and torsions of every training molecule, collected with Megalodon's own
+Bond lengths, bond angles and torsions of every molecule in the split, collected with Megalodon's own
 functions and filtering (valid molecules, kekulized), in its {key: [values, count]} format.
-Megalodon's evaluation uses the train split as reference by default (scripts/sample.py
---statistics_split train).
+Megalodon's own evaluation uses the train split by default (scripts/sample.py --statistics_split train).
 
 Usage:
   python -u evaluation/build_geometry_stats.py --config configs/experiments/qm9/flowmol/baseline.yaml
@@ -31,7 +31,9 @@ RDLogger.DisableLog("rdApp.*")
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--config", type=Path, required=True, help="a training config (builds the data module)")
-    p.add_argument("--output", type=Path, default=None, help=f"Default: <processed_data_dir>/{GEOMETRY_STATS_FILE}")
+    p.add_argument("--split", default="test", choices=["train", "val", "test"],
+                   help=f"reference split (default test; the metrics read {GEOMETRY_STATS_FILE})")
+    p.add_argument("--output", type=Path, default=None, help="Default: <processed_data_dir>/<split>_geometry_stats.pkl")
     return p.parse_args()
 
 
@@ -40,16 +42,14 @@ def main():
     config = read_config_file(args.config)
     config["mol_fm"]["fake_atom_p"] = 0.0  # gold molecules only
     processed_data_dir = Path(config["dataset"]["processed_data_dir"])
-    output = args.output or processed_data_dir / GEOMETRY_STATS_FILE
+    output = args.output or processed_data_dir / f"{args.split}_geometry_stats.pkl"
     atom_map = config["dataset"]["atom_map"]
 
-    data_module = data_module_from_config(config)
-    data_module.setup(stage="fit")
-    train = data_module.train_dataset
+    dataset = data_module_from_config(config).load_dataset(args.split)
 
     rdkit_mols = []
-    for idx in tqdm(range(len(train)), desc="train molecules", file=sys.stdout):
-        g = train[idx]
+    for idx in tqdm(range(len(dataset)), desc=f"{args.split} molecules", file=sys.stdout):
+        g = dataset[idx]
         for feat in "xace":
             src = g.edata if feat == "e" else g.ndata
             src[f"{feat}_1"] = src[f"{feat}_1_true"]

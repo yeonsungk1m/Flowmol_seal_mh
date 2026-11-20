@@ -87,15 +87,17 @@ def _softmax(scores: Sequence[float]) -> Tuple[float, ...]:
 
 
 class HedgeWeights:
-    """Original multiplicative Hedge on raw per-head accuracies.
+    """Multiplicative Hedge on raw per-head accuracies, with a discount on the past.
 
     One log-weight vector ``s`` starts at 0, i.e. ``λ = 1/K``. Each accepted
-    probe applies ``s ← s - η(1 - c)`` with the raw accuracy ``c``. Pose
+    probe applies ``s ← γ·s - η(1 - c)`` with the raw accuracy ``c``. ``γ = 1`` is the
+    original Hedge; ``γ < 1`` lets early probes fade so the weights follow recent ranking
+    (s is then -η times a γ-discounted sum of past losses, so η/(1-γ) sets the sensitivity). Pose
     multiplies by ``softmax(s)``. The loss net multiplies by ``softmax(-s)``.
     No EMA, prior, gamma, clip, or mean-1 rescaling. The result sums to 1.
     """
 
-    def __init__(self, n_heads: int, eta: float, order: Sequence[str]):
+    def __init__(self, n_heads: int, eta: float, order: Sequence[str], gamma: float = 1.0):
         if n_heads < 1:
             raise ValueError("n_heads must be >= 1.")
         if float(eta) < 0.0:
@@ -103,7 +105,11 @@ class HedgeWeights:
         names = tuple(str(name) for name in order)
         if len(names) != int(n_heads):
             raise ValueError("Hedge order length must equal n_heads.")
+        # gamma = 0 keeps only the latest probe: s = -η(1 - c).
+        if not 0.0 <= float(gamma) <= 1.0:
+            raise ValueError("gamma must be in [0, 1].")
         self.eta = float(eta)
+        self.gamma = float(gamma)
         self.order = names
         self.log_weights = [0.0] * int(n_heads)
         self.num_updates = 0
@@ -119,7 +125,7 @@ class HedgeWeights:
         if len(accuracies) != len(self.log_weights):
             raise ValueError("accuracy length does not match head count.")
         for idx, acc in enumerate(accuracies):
-            self.log_weights[idx] -= self.eta * (1.0 - float(acc))
+            self.log_weights[idx] = self.gamma * self.log_weights[idx] - self.eta * (1.0 - float(acc))
         shift = max(self.log_weights)
         self.log_weights = [value - shift for value in self.log_weights]
         self.num_updates += 1
@@ -129,6 +135,7 @@ class HedgeWeights:
             "log_weights": list(self.log_weights),
             "num_updates": int(self.num_updates),
             "eta": float(self.eta),
+            "gamma": float(self.gamma),
             "order": list(self.order),
             "last_probe_epoch": self.last_probe_epoch,
         }
@@ -309,7 +316,7 @@ class HedgeWeighting(WeightingAlgorithm):
     def __init__(self, cfg: "ConfidenceConfig", n_heads: int, head_order: Sequence[str]):
         self.cfg = cfg
         self.n_heads = int(n_heads)
-        self.hedge = HedgeWeights(n_heads, cfg.hedge_eta, head_order)
+        self.hedge = HedgeWeights(n_heads, cfg.hedge_eta, head_order, gamma=cfg.hedge_gamma)
         self.skip_reason: Optional[str] = None
         self.eta_mismatch = False
 
@@ -404,6 +411,7 @@ class ConfidenceConfig:
     tie_tol: float = DEFAULT_V_TIE_TOL
     weighting: str = "ema"           # ema | hedge; ema is the historical path
     hedge_eta: float = 0.1
+    hedge_gamma: float = 1.0          # discount on past Hedge scores; 1 = original Hedge
     # Dedicated val loader; does not touch limit_val_batches.
     probe_max_batches: int = 64
 
@@ -447,6 +455,7 @@ class ConfidenceConfig:
             min_valid_pairs=int(cfg.get("conf_min_valid_pairs", 32)),
             weighting=weighting,
             hedge_eta=float(cfg.get("conf_hedge_eta", 0.1)),
+            hedge_gamma=float(cfg.get("conf_hedge_gamma", 1.0)),
             probe_max_batches=int(cfg.get("conf_probe_max_batches", 64)),
         )
 

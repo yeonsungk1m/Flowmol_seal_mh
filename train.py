@@ -127,11 +127,62 @@ class ValMetricsCSV(pl.Callback):
         tqdm.write(f"[epoch {row['epoch']}] " + ' '.join(summary))
 
 
+class ConfProbeCSV(pl.Callback):
+    """Head-confidence (Hedge) probes: one row per probe in conf_probe.csv, and after every
+    train epoch plots/hedge.png (x = epoch; per head: probe ranking accuracy c, task-net energy
+    weight, loss-net loss weight). On --resume rows past the restored step are dropped."""
+
+    def __init__(self, run_dir: Path):
+        self.path = run_dir / 'conf_probe.csv'
+        self.plot_path = run_dir / 'plots' / 'hedge.png'
+        self.rows = pd.read_csv(self.path).to_dict('records') if self.path.exists() else []
+
+    def on_train_start(self, trainer, pl_module):
+        self.rows = [r for r in self.rows if r['step'] <= trainer.global_step]
+
+    def on_train_batch_end(self, trainer, pl_module, outputs, batch, batch_idx):
+        row = pl_module.last_conf_probe
+        if row is None:
+            return
+        pl_module.last_conf_probe = None
+        self.rows.append(row)
+        pd.DataFrame(self.rows).to_csv(self.path, index=False)
+
+    def on_train_epoch_end(self, trainer, pl_module):
+        if not self.rows:
+            return
+        import matplotlib
+        matplotlib.use('Agg')
+        import matplotlib.pyplot as plt
+        df = pd.DataFrame(self.rows)
+        heads = [k[len('conf_c_'):] for k in df.columns if k.startswith('conf_c_')]
+        x = df['conf_probe_epoch']
+        panels = [('conf_c_', 'probe ranking accuracy $c_k$', 0.5),
+                  ('conf_pose_w_', 'task-net energy weight', 1.0 / len(heads)),
+                  ('conf_loss_w_', 'loss-net loss weight', 1.0 / len(heads))]
+        fig, axes = plt.subplots(len(panels), 1, figsize=(6, 7), sharex=True)
+        for ax, (prefix, label, ref) in zip(axes, panels):
+            for head in heads:
+                ax.plot(x, df[prefix + head], marker='.', label=head)
+            ax.axhline(ref, color='gray', linestyle='--', linewidth=0.8)
+            ax.set_ylabel(label)
+            ax.grid(alpha=0.3)
+        axes[0].legend(loc='lower right')
+        axes[-1].set_xlabel('epoch')
+        self.plot_path.parent.mkdir(exist_ok=True)
+        fig.tight_layout()
+        fig.savefig(self.plot_path, dpi=150)
+        plt.close(fig)
+
+
 def parse_args():
     p = argparse.ArgumentParser(description='Training Script')
     p.add_argument('--config', type=Path, default=None)
     p.add_argument('--resume', type=Path, default=None, help='Path to run directory or checkpoint file to resume from')
     p.add_argument('--seed-model', type=Path, default=None, help='Path to a model checkpoint to seed the model with')
+    p.add_argument('--from-ckpt', type=Path, default=None,
+                   help='Start a new run (new outputs/{jobid}, new wandb run) from --config, continuing the epoch, step '
+                        'and optimizer state of this checkpoint, e.g. a run trained outside this repo')
 
     # create a boolean argument for whether or not this is a debug run
     p.add_argument('--debug', action='store_true')
@@ -147,6 +198,8 @@ def parse_args():
 
     if args.config is not None and args.resume is not None:
         raise ValueError('only specify a config file or a resume file but not both')
+    if args.from_ckpt is not None and (args.config is None or args.resume is not None):
+        raise ValueError('--from-ckpt needs --config and cannot be combined with --resume')
 
     return args
 
@@ -171,7 +224,7 @@ if __name__ == "__main__":
         config_file = run_dir / 'config.yaml'
     else:
         config_file = args.config
-        ckpt_file = None
+        ckpt_file = str(args.from_ckpt) if args.from_ckpt is not None else None
 
 
     # set seed
@@ -315,6 +368,9 @@ if __name__ == "__main__":
     # outputs/{jobid}/val_metrics.csv: one row per epoch (val losses + sampled-molecule metrics)
     if rank_zero_only.rank == 0:
         callbacks.append(ValMetricsCSV(run_dir / 'val_metrics.csv'))
+        # outputs/{jobid}/conf_probe.csv + plots/hedge.png: only for runs with head-confidence weighting
+        if getattr(model, 'head_conf', None) is not None and model.head_conf.cfg.enabled:
+            callbacks.append(ConfProbeCSV(run_dir))
 
     trainer = pl.Trainer(logger=wandb_logger, **trainer_config, callbacks=callbacks)
     

@@ -177,13 +177,13 @@ pose `x_gt`.
 | `margin_alpha` | 1.0 | Scale on the RMSD part of Δ | `--seal_margin_alpha` |
 | `ff_beta`, `ff_warmup_epochs`, `ff_fail_rate_disable` | 0, 1, 0.5 | MMFF part of Δ: weight, warmup, auto-off if MMFF fails too often | yes |
 | `margin_ratio`, `margin_base_mode`, `margin_cali_beta` | 1, hinge, 1 | Margin mode only: target scale, hinge or calibrated hinge | yes |
-| `delta_combine` | **`off`** / `linear` / `norm` / `gate` / `attn` | Scalar only: mix several geometry terms into one Δ. `norm` divides each by its running mean | `DELTA_COMBINE` |
+| `delta_combine` | **`off`** / `linear` / `norm` / `logsumexp` / `gate` / `attn` | Scalar only: mix several geometry terms into one Δ. `norm` divides each by its running mean; `logsumexp` = `τ·log(mean exp(t/τ))` of those (`delta_logsumexp_tau`, default 1; 0 at the gold pose) | `DELTA_COMBINE` |
 | `delta_terms` | `[rmse, bond, dihedral]` | Terms to mix (also `angle`, `clash`) | `DELTA_TERMS` |
 | `delta_weights` | all 1 | Per-term weights | YAML only |
 | `multihead_scale_mode` | **`running_mean`** / `fixed` | Multihead: divisor for each head's target | `--seal_multihead_scale_mode` |
 | `multihead_margin_scales` | all 1 | Divisors when `fixed` | YAML only |
-| `multihead_head_loss_weights` | all 1 | Prior weight per head in the loss-net loss | YAML only |
-| `multihead_pose_head_weights` | all 1 | Prior weight per head in the task-net energy term | YAML only |
+| `multihead_head_loss_weights` | all 1 (1/3 in `mh_const`, `multi_lossnet`) | Prior weight per head in the loss-net loss | YAML only |
+| `multihead_pose_head_weights` | all 1 (1/3 in `mh_const`, `multi_lossnet`) | Prior weight per head in the task-net energy term. Sum 1 matches one scalar energy and Hedge | YAML only |
 | `multihead_gt_anchor_weight` | 0 | Extra term holding gold energies down | YAML only |
 | `dihedral_sin_threshold` | 0.1 | Skip near-linear dihedrals | YAML only |
 
@@ -199,7 +199,8 @@ Re-weights heads by how well each ranks poses on held-out molecules.
 |-----|------------------|------|-----------|
 | `conf_mode` | **`off`** / `pose` / `loss` / `both` | Which weights confidence changes: task-net energy term, loss-net loss, or both | `CONF_MODE` |
 | `conf_weighting` | `ema` / `hedge` | EMA of confidence, or Hedge (accumulates, weights = softmax) | `--seal_conf_weighting` / `CONF_WEIGHTING` |
-| `conf_hedge_eta` | 0.1 | Hedge step size: `s_k −= η·(1 − accuracy_k)` per probe | `--seal_conf_hedge_eta` / `HEDGE_ETA` |
+| `conf_hedge_eta` | 0.1 (5 in `mh_conf`) | Hedge step size: `s_k ← γ·s_k − η·(1 − accuracy_k)` per probe | `--seal_conf_hedge_eta` / `HEDGE_ETA` |
+| `conf_hedge_gamma` | 1 (0.5 in `mh_conf`) | Discount on past Hedge scores; 1 = original Hedge. Sensitivity is `η/(1−γ)` | `HEDGE_GAMMA` |
 | `conf_probe_interval` | 0.5 | Epochs between probes | `--seal_conf_probe_interval` |
 | `conf_warmup_epochs` | 0.5 | No probes before this point | `--seal_conf_warmup_epochs` |
 | `conf_probe_max_batches` | 64 | Val batches per probe | `--seal_conf_probe_max_batches` |
@@ -207,6 +208,7 @@ Re-weights heads by how well each ranks poses on held-out molecules.
 
 ### Negative poses
 
-Off by default (`margin_negative_modes: ""`). Modes `interpolation`, `noise`, `topk`,
-`langevin` add extra poses to the loss-net loss; see `lossnet/negative/sampling.py` for
+Code default is off (`margin_negative_modes: ""`); `lossnet/seal_base.yaml` sets
+`interpolation:4,noise:4` for every SEAL run. Modes `interpolation`, `noise`, `topk`,
+`langevin` add extra poses to the loss-net loss and to the Hedge probe's ranking candidates; see `lossnet/negative/sampling.py` for
 `margin_negative_k`, `margin_noise_std`, `margin_topk_*`, `margin_langevin_*`.

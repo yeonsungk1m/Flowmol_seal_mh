@@ -7,7 +7,7 @@ from flowmol.data_processing.utils import get_edge_batch_idxs
 import torch.nn.functional as F
 
 from flowmol.utils.ctmc_utils import purity_sampling
-from typing import Union, Callable
+from typing import Union, Callable, Sequence
 
 class CTMCVectorField(EndpointVectorField):
 
@@ -30,8 +30,12 @@ class CTMCVectorField(EndpointVectorField):
                  forward_weight_schedule: Union[str, Callable, float] = 'beta',
                  fw_beta_a: float = 0.25, fw_beta_b: float = 0.25, fw_beta_max: float = 10.0,
                  fake_atoms: bool = False,
+                 cond_feats: Sequence[str] = (),
                  **kwargs):
         super().__init__(*args, has_mask=True, **kwargs) # initialize endpoint vector field
+
+        # Categorical features that are given, not generated: never masked, never stepped.
+        self.cond_feats = tuple(cond_feats)
 
 
         self.eta = stochasticity # default stochasticity parameter, 0 means no stochasticity
@@ -120,18 +124,23 @@ class CTMCVectorField(EndpointVectorField):
 
             # set x_t = x_1 to start
             xt = g.ndata[f'{feat}_1_true'].argmax(-1) # has shape (num_nodes,)
-            alpha_t_feat = alpha_t[:, feat_idx][node_batch_idx] # has shape (num_nodes,)
 
-            # set each node's feature to the mask token with probability 1 - alpha_t
-            xt[ torch.rand(num_nodes, device=device) < 1 - alpha_t_feat ] = self.mask_idxs[feat]
+            if feat not in self.cond_feats:
+                alpha_t_feat = alpha_t[:, feat_idx][node_batch_idx] # has shape (num_nodes,)
+
+                # set each node's feature to the mask token with probability 1 - alpha_t
+                xt[ torch.rand(num_nodes, device=device) < 1 - alpha_t_feat ] = self.mask_idxs[feat]
+
+            # a conditional feature keeps x_t = x_1: never masked, so the mask channel stays zero
             g.ndata[f'{feat}_t'] = one_hot(xt, num_classes=self.n_cat_feats[feat]+1)
 
         # sample categorical edge features
         num_edges = g.num_edges() / 2
         num_edges = int(num_edges)
-        alpha_t_e = alpha_t[:, 3][edge_batch_idx][upper_edge_mask]
         et_upper = g.edata['e_1_true'][upper_edge_mask].argmax(-1)
-        et_upper[ torch.rand(num_edges, device=device) < 1 - alpha_t_e ] = self.mask_idxs['e']
+        if 'e' not in self.cond_feats:
+            alpha_t_e = alpha_t[:, 3][edge_batch_idx][upper_edge_mask]
+            et_upper[ torch.rand(num_edges, device=device) < 1 - alpha_t_e ] = self.mask_idxs['e']
         
         n,d = g.edata['e_1_true'].shape
         e_t = torch.zeros((n,d+1), dtype=g.edata['e_1_true'].dtype, device=g.device)
@@ -345,6 +354,11 @@ class CTMCVectorField(EndpointVectorField):
                 data_src = g.edata
             else:
                 data_src = g.ndata
+
+            # a conditional feature is given: hold x_t at the value sample() put in {feat}_0
+            if feat in self.cond_feats:
+                data_src[f'{feat}_1_pred'] = data_src[f'{feat}_t'].detach().clone()
+                continue
 
             xt = data_src[f'{feat}_t'].argmax(-1) # has shape (num_nodes,)
 
